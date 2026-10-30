@@ -88,15 +88,44 @@
 - **Stateful Reflection Loops & Convergence**: Iterative self-critique engine evaluating candidate outputs against accuracy, completeness, and domain invariants with automated plateau detection.
 - **Dynamic Tool Registry & MCP Schemas**: Safe tool execution supporting OpenAI function definitions, Model Context Protocol (MCP) tool format, and direct FlashStore LSM-tree storage tools (`kv_put`, `kv_get`, `kv_delete`, `kv_scan`).
 - **Dual-Tier Memory (Blackboard & Episodic)**: Shared in-memory working scratchpad combined with persistent episodic memory supporting associative semantic recall scoring.
-- **Rich CLI & Interactive REPL**: Built-in CLI tool (`flash-cli`) supporting KV operations, RAG pipelines, multi-agent workflows, text/JSON/TSV formats, batch files, and SSTable binary dissection.
+- **Native Model Context Protocol (MCP) Server**: Full JSON-RPC 2.0 implementation over `stdio` and memory transports, exposing tools (`flash_get`, `flash_put`, `flash_delete`, `flash_scan`, `flash_stats`, `flash_rag_query`, `flash_agent_run`), telemetry resources (`flash://stats`, `flash://manifest`, `flash://rag/stats`, `flash://agent/state`), prompt templates (`flash_troubleshoot`, `flash_rag_synthesize`), and pub/sub notifications.
+- **Dedicated MCP Daemon (`flash-mcp`) & Rich CLI (`flash-cli`)**: Instant integration with Claude Desktop, Cursor, and OpenCode, paired with a full-featured CLI supporting KV operations, RAG pipelines, multi-agent workflows, text/JSON/TSV formats, batch files, and SSTable binary dissection.
 
 ---
 
 ## 🏗 Architecture & Design
 
-### 3-Tier Layered Architecture
+### 4-Tier Layered Architecture
 
 ```
++========================================================================+
+|                       MCP HOST / CLIENT APPLICATION                    |
+|           (Claude Desktop, Cursor, OpenCode, Custom Agents)            |
++========================================================================+
+                                    |
+                         Standard I/O (stdin / stdout)
+                         or In-Memory Channel Transport
+                         JSON-RPC 2.0 Protocol Framing
+                                    |
+                                    v
++========================================================================+
+|             LAYER 4: MODEL CONTEXT PROTOCOL (MCP) SUBSYSTEM            |
+|                                                                        |
+|  +--------------------+  +--------------------+  +------------------+  |
+|  |   Tool Registry    |  | Resource Registry  |  | Prompt Registry  |  |
+|  | (Storage/RAG/Agent)|  | (Stats/Manifest/Wf)|  | (Troubleshoot/RAG|  |
+|  +---------+----------+  +---------+----------+  +--------+---------+  |
+|            |                       |                      |            |
+|            +-----------------------+----------------------+            |
+|                                    |                                   |
+|                      +-------------v--------------+                    |
+|                      |      McpServer Runtime     |                    |
+|                      |  (Handlers & Notifications)|                    |
+|                      +-------------+--------------+                    |
++====================================|===================================+
+                                     |
+       +-----------------------------+-----------------------------+
+       v                             v                             v
 +========================================================================+
 |             LAYER 3: AUTONOMOUS MULTI-AGENT SWARM SUBSYSTEM            |
 |                                                                        |
@@ -300,6 +329,13 @@ FlashStore features an autonomous multi-agent orchestration layer directly on to
 | **Dual-Tier Memory** | ✅ | In-memory blackboard + persistent episodic memory with associative recall |
 | **Atomic Swarm Checkpoints**| ✅ | Full workflow and memory state persisted via atomic `WriteBatch` |
 | **Pub/Sub Telemetry** | ✅ | Decoupled event broadcaster and percentile latency tracking ($p50/p90/p99$) |
+| **MCP Server & JSON-RPC 2.0** | ✅ | Native Model Context Protocol 2024-11-05 server with handshake and ping |
+| **MCP Tools Engine** | ✅ | Executable tools: `flash_get`, `flash_put`, `flash_delete`, `flash_scan`, `flash_stats`, `flash_rag_query`, `flash_agent_run` |
+| **MCP Telemetry Resources** | ✅ | Live URIs: `flash://stats`, `flash://manifest`, `flash://rag/stats`, `flash://agent/state` |
+| **MCP Diagnostic Prompts** | ✅ | Built-in templates: `flash_troubleshoot`, `flash_rag_synthesize`, `flash_agent_orchestrate` |
+| **MCP Multi-Transport** | ✅ | High-throughput line-delimited `stdio` and in-memory channel transports |
+| **MCP Notifications** | ✅ | Pub/sub broadcasting for syslog levels (`debug` to `emergency`) and resource changes |
+| **Dedicated MCP Binary** | ✅ | Standalone `flash-mcp` daemon executable ready for Claude Desktop / Cursor |
 
 ---
 
@@ -648,6 +684,36 @@ fn swarm_example(db: Arc<FlashStore>) -> Result<()> {
     for hit in recalled {
         println!("Memory (score: {:.3}): {}", hit.score, hit.memory.content);
     }
+
+    Ok(())
+}
+```
+
+### Model Context Protocol (MCP) Server API
+
+FlashStore provides `McpSubsystem`, `McpServer`, `McpServerConfigBuilder`, `StdioTransport`, and `MockMcpTransport` for running an embedded MCP server:
+
+```rust
+use flash_store::prelude::*;
+use std::sync::Arc;
+
+fn mcp_server_example(db: Arc<FlashStore>) -> Result<()> {
+    // 1. Build server configuration
+    let config = McpServerConfigBuilder::new()
+        .server_name("flash-store-mcp")
+        .server_version("0.1.0")
+        .enable_tools(true)
+        .enable_resources(true)
+        .enable_prompts(true)
+        .build();
+
+    // 2. Instantiate MCP subsystem binding storage, RAG, and multi-agent components
+    let subsystem = McpSubsystem::build(config, db, None, None);
+
+    // 3. Serve over standard I/O (stdio) for external hosts (e.g. Claude Desktop)
+    let transport = StdioTransport::new(std::io::stdin(), std::io::stdout());
+    println!("Starting FlashStore MCP server on stdio...");
+    subsystem.server().serve(&transport)?;
 
     Ok(())
 }
@@ -1049,6 +1115,100 @@ Completed Tasks: 5 | Failed: 0 | Avg Latency: 1.1ms
 
 ---
 
+### Model Context Protocol Commands (`flash-cli mcp`)
+
+The `flash-cli mcp` subcommands provide interactive and scripted management of FlashStore's MCP endpoints:
+
+#### 1. Display Server Status & Capabilities (`info`)
+```bash
+# Query server capabilities and protocol version
+flash-cli --path ./my_db mcp info
+```
+
+#### 2. Inspect & Execute Tools (`tools`, `call`)
+```bash
+# List all registered MCP tools in JSON format
+flash-cli --path ./my_db mcp tools --format json
+
+# Invoke a tool directly with arguments
+flash-cli --path ./my_db mcp call flash_put --args '{"key":"node:01","value":"online"}'
+
+# Execute with arguments loaded from a file
+flash-cli --path ./my_db mcp call flash_scan --file ./scan_params.json
+```
+
+#### 3. Inspectable Resources (`resources`, `read`)
+```bash
+# List all resource URIs exposed by the server
+flash-cli --path ./my_db mcp resources
+
+# Read a live telemetry resource
+flash-cli --path ./my_db mcp read flash://stats --format json
+flash-cli --path ./my_db mcp read flash://manifest
+flash-cli --path ./my_db mcp read flash://rag/stats
+```
+
+#### 4. Diagnostic & Synthesis Prompts (`prompts`, `get-prompt`)
+```bash
+# List all registered prompt templates
+flash-cli --path ./my_db mcp prompts
+
+# Render the expert LSM troubleshooting prompt
+flash-cli --path ./my_db mcp get-prompt flash_troubleshoot \
+  --args '{"issue":"compaction write stall","component":"compaction"}'
+```
+
+#### 5. Raw JSON-RPC 2.0 Invocations (`request`)
+```bash
+# Send an arbitrary JSON-RPC 2.0 request
+flash-cli --path ./my_db mcp request --json '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+#### 6. Start Stdio MCP Server via CLI (`serve`)
+```bash
+flash-cli --path ./my_db mcp serve --name "flash-store-mcp"
+```
+
+---
+
+### Dedicated MCP Server Binary (`flash-mcp`)
+
+FlashStore compiles a dedicated high-throughput standalone binary `flash-mcp` for running as an independent daemon communicating over `stdio`:
+
+```bash
+flash-mcp [OPTIONS]
+```
+
+#### Command-Line Flags
+- `-d, --dir <PATH>`: Database storage path (default: `./data/flash-store`).
+- `--name <NAME>`: MCP server instance identifier (default: `flash-store-mcp`).
+- `--server-version <VERSION>`: Semantic version string.
+- `--rag`: Enable hybrid RAG vector retrieval tools and resources.
+- `--agent`: Enable autonomous multi-agent swarm tools and resources.
+- `--disable-tools`: Disable tool execution endpoint.
+- `--disable-resources`: Disable resource endpoints.
+- `--disable-prompts`: Disable prompt template rendering.
+
+#### Host Integration (Claude Desktop Configuration)
+In `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+
+```json
+{
+  "mcpServers": {
+    "flash-store": {
+      "command": "flash-mcp",
+      "args": [
+        "--dir", "./data/flash-store",
+        "--rag",
+        "--agent"
+      ]
+    }
+  }
+}
+```
+
+---
+
 ## 🔬 Engine Internals Deep Dive
 
 ### 1. Write-Ahead Log (WAL)
@@ -1124,6 +1284,18 @@ FlashStore implements a multi-tier compaction scheduler:
 - **Integrated FlashStore Tools**: Autonomous agents can directly invoke registered tools with full parameter validation, including native LSM-Tree operations (`kv_put`, `kv_get`, `kv_delete`, `kv_scan`), enabling agents to read and modify storage state during execution.
 - **Cognitive Dual-Tier Memory**: Features an in-memory working blackboard for fast inter-agent scratchpad communication alongside persistent episodic memory indexed by recency decay, importance weighting, and semantic token relevance.
 - **Atomic Checkpoint Serialization**: Complete workflow state (tasks, agents, messages, blackboard, and episodic records) commits atomically to the WAL and SSTables via `WriteBatch`, ensuring zero corruption on crash and enabling seamless restart recovery.
+
+### 10. Model Context Protocol (MCP) Server & Interoperability
+
+- **JSON-RPC 2.0 Framing**: All requests, responses, and errors are encoded as UTF-8 line-delimited JSON with strict spec compliance and standardized error codes (`-32700` through `-32603`).
+- **Capability Negotiation**: Handshake protocol dynamically advertises tool lists, inspectable resources, prompt templates, and logging capabilities during `initialize`.
+- **Tool Sandbox**: Safely maps incoming tool invocations to underlying FlashStore operations:
+  - `flash_get`, `flash_put`, `flash_delete`, `flash_scan`, `flash_stats` execute against the LSM-Tree engine.
+  - `flash_rag_query` runs hybrid dense/sparse vector retrieval with RRF fusion and cross-encoder scoring.
+  - `flash_agent_run` dispatches tasks to the autonomous swarm DAG engine.
+- **Resource URI Schemes**: Exposes read-only telemetry and status snapshots over `flash://stats`, `flash://manifest`, `flash://rag/stats`, and `flash://agent/state`.
+- **Diagnostic & Synthesis Prompts**: Pre-engineered prompt templates (`flash_troubleshoot`, `flash_rag_synthesize`, `flash_agent_orchestrate`) inject expert system knowledge and citation constraints into host LLMs.
+- **Notification Broadcaster**: Observer pattern broadcasting log messages across 8 standard log levels (`debug` through `emergency`) and resource invalidations (`notifications/resources/updated`).
 
 ---
 
@@ -1302,14 +1474,25 @@ Demonstrates end-to-end multi-agent orchestration, registering specialized agent
 cargo run --example agent_workflow
 ```
 
+### Model Context Protocol (MCP) Server Demo
+
+Full source in [`examples/mcp_server.rs`](examples/mcp_server.rs):
+
+Demonstrates running FlashStore as an embedded Model Context Protocol (MCP) server, establishing an in-memory JSON-RPC transport loop, negotiating `initialize` capabilities, calling storage tools (`flash_put`, `flash_get`), reading inspectable resources (`flash://stats`), and rendering diagnostic prompt templates (`flash_troubleshoot`):
+
+```bash
+cargo run --example mcp_server
+```
+
 ---
 
 ## 📚 Deep Technical Documentation
 
 Detailed architecture specifications, binary formats, and algorithms are available in the [`docs/`](docs/) directory:
 
+- 🔌 **[Model Context Protocol (MCP) Architecture Guide](docs/MCP_SERVER.md)**: JSON-RPC 2.0 framing, tool catalog, resource URIs, prompt templates, and host client configs.
 - 🤖 **[Autonomous Multi-Agent Swarm Guide](docs/AGENT_WORKFLOW.md)**: Swarm orchestration, DAG task dependencies, adaptive routing, stateful reflection loops, dynamic tool calling, episodic memory, and telemetry.
-- 🏛 **[Architecture Guide](docs/ARCHITECTURE.md)**: High-level overview, 3-tier subsystem components, read/write lifecycles, and concurrency lock hierarchy.
+- 🏛 **[Architecture Guide](docs/ARCHITECTURE.md)**: High-level overview, 4-tier subsystem components, read/write lifecycles, and concurrency lock hierarchy.
 - 🧠 **[RAG Retrieval, Reranking & Caching Guide](docs/RAG_RERANKER.md)**: Hybrid BM25/vector search, Reciprocal Rank Fusion, cross-encoder scoring, MMR diversity, semantic cache, and prompt assembly.
 - 💾 **[SSTable Binary Format Specification](docs/SSTABLE_FORMAT.md)**: Byte-level layout of Data Blocks, Bloom Filters, Meta Index, Index Blocks, and 48-byte Footers.
 - 📜 **[Write-Ahead Log (WAL) & Recovery Protocol](docs/WAL_RECOVERY.md)**: CRC32-IEEE framing, synchronous vs asynchronous durability, and crash recovery algorithm.
