@@ -6,8 +6,16 @@
 //! - Real-time streaming feature extraction with tumbling/sliding/session windows and online accumulators.
 //! - Strongly-typed schemas, entities, feature views, and type-safe value system.
 
+pub mod columnar;
+pub mod engine;
+pub mod online;
+pub mod pipeline;
 pub mod types;
 
+pub use columnar::ColumnarStore;
+pub use engine::FeatureStoreEngine;
+pub use online::OnlineStore;
+pub use pipeline::StreamingPipeline;
 pub use types::{
     AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
     ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,

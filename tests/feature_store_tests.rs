@@ -239,3 +239,190 @@ fn test_online_and_historical_request_contracts() {
     };
     assert_eq!(hist_req.start_time_millis, 1000);
 }
+
+#[test]
+fn test_online_store_crud_and_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = OptionsBuilder::new().dir(dir.path()).create_if_missing(true).build();
+    let db = FlashStore::open(opts).unwrap();
+    let online = OnlineStore::new(db);
+
+    let view = FeatureViewDefinition::builder("user_features", "user_id")
+        .feature(FeatureSchema::builder("age", FeatureDataType::Int32).build())
+        .feature(FeatureSchema::builder("score", FeatureDataType::Float64).build())
+        .build();
+
+    online.register_view(view).unwrap();
+
+    let rec1 = FeatureRecord::new("user_features", "u1", 1000)
+        .with_feature("age", 25i32)
+        .with_feature("score", 98.5f64);
+    let rec2 = FeatureRecord::new("user_features", "u2", 1000)
+        .with_feature("age", 30i32)
+        .with_feature("score", 72.0f64);
+
+    online.put_features(&rec1).unwrap();
+    online.put_features(&rec2).unwrap();
+
+    let req = OnlineFeatureRequest::new(
+        "user_features",
+        vec![EntityId::new("u1"), EntityId::new("u2"), EntityId::new("u3")],
+    )
+    .with_features(vec![FeatureName::new("score")]);
+
+    let res = online.get_features(&req).unwrap();
+    assert_eq!(res.records.len(), 2);
+    assert_eq!(res.missing_keys.len(), 1);
+    assert_eq!(res.missing_keys[0], EntityId::new("u3"));
+
+    // Check projection retained only 'score'
+    let u1_rec = res.records.iter().find(|r| r.entity_id.as_str() == "u1").unwrap();
+    assert_eq!(u1_rec.get("score"), Some(&FeatureValue::Float64(98.5)));
+    assert_eq!(u1_rec.get("age"), None);
+
+    // Scan view records
+    let scanned = online.scan_view_records(&FeatureViewId::new("user_features")).unwrap();
+    assert_eq!(scanned.len(), 2);
+
+    // Delete record
+    online.delete_features(&FeatureViewId::new("user_features"), &EntityId::new("u1")).unwrap();
+    let res2 = online.get_features(&req).unwrap();
+    assert_eq!(res2.records.len(), 1);
+}
+
+#[test]
+fn test_streaming_pipeline_tumbling_and_watermark() {
+    let config = PipelineConfig {
+        id: PipelineId::new("tumbling-test-pipe"),
+        watermark_delay_millis: 1000,
+        batch_size: 100,
+        flush_interval_millis: 1000,
+    };
+
+    let mut pipeline = StreamingPipeline::new("stream_view", config)
+        .with_extractor(ExtractorSpec::new(
+            "amount_sum",
+            "amount",
+            AggregationFunction::Sum,
+            WindowType::Tumbling { duration_millis: 1000 },
+        ))
+        .with_extractor(ExtractorSpec::new(
+            "amount_count",
+            "amount",
+            AggregationFunction::Count,
+            WindowType::Tumbling { duration_millis: 1000 },
+        ));
+
+    // Send events in window [0, 1000)
+    let ev1 = StreamEvent::new("ev1", "tx", "u1", 200).with_field("amount", 50.0);
+    let ev2 = StreamEvent::new("ev2", "tx", "u1", 800).with_field("amount", 25.0);
+    assert!(pipeline.process_event(ev1).unwrap().is_empty());
+    assert!(pipeline.process_event(ev2).unwrap().is_empty());
+
+    // Advance event time into [2000, 3000), watermark = 2500 - 1000 = 1500 > window_end 1000
+    let ev3 = StreamEvent::new("ev3", "tx", "u1", 2500).with_field("amount", 100.0);
+    let emitted = pipeline.process_event(ev3).unwrap();
+
+    assert_eq!(emitted.len(), 1);
+    let rec = &emitted[0];
+    assert_eq!(rec.entity_id.as_str(), "u1");
+    assert_eq!(rec.timestamp_millis, 1000); // window_end
+    assert_eq!(rec.get("amount_sum"), Some(&FeatureValue::Float64(75.0)));
+    assert_eq!(rec.get("amount_count"), Some(&FeatureValue::Int64(2)));
+
+    // Flush remaining open windows
+    let flushed = pipeline.flush().unwrap();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].get("amount_sum"), Some(&FeatureValue::Float64(100.0)));
+}
+
+#[test]
+fn test_columnar_store_roundtrip_and_historical_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ColumnarStore::open(dir.path()).unwrap();
+    let view_id = FeatureViewId::new("analytics_view");
+
+    let schema = ParquetSchema::new(
+        "analytics_view",
+        vec![
+            ColumnDescriptor::required("entity_id", ParquetPhysicalType::ByteArray),
+            ColumnDescriptor::required("timestamp_millis", ParquetPhysicalType::Int64),
+            ColumnDescriptor::optional("revenue", ParquetPhysicalType::Double),
+        ],
+    );
+
+    store.register_schema(view_id.clone(), schema.clone());
+
+    let records = vec![
+        FeatureRecord::new("analytics_view", "store_1", 1000).with_feature("revenue", 150.0f64),
+        FeatureRecord::new("analytics_view", "store_2", 2000).with_feature("revenue", 300.0f64),
+        FeatureRecord::new("analytics_view", "store_1", 3000).with_feature("revenue", 450.0f64),
+    ];
+
+    let rg = ColumnarStore::batch_to_row_group(&view_id, &schema, &records).unwrap();
+    store.append_row_group(&view_id, rg).unwrap();
+
+    // Query historical
+    let req = HistoricalFeatureRequest {
+        view_id: view_id.clone(),
+        entity_keys: vec![EntityId::new("store_1")],
+        feature_names: vec![FeatureName::new("revenue")],
+        start_time_millis: 500,
+        end_time_millis: 2500,
+        as_of_timestamps: None,
+    };
+
+    let resp = store.query_historical(&req).unwrap();
+    assert_eq!(resp.total_rows, 1);
+    assert_eq!(resp.row_groups.len(), 1);
+    let col = resp.row_groups[0].get_column("revenue").unwrap();
+    assert_eq!(col.values.as_ref().unwrap(), &[FeatureValue::Float64(150.0)]);
+}
+
+#[test]
+fn test_unified_feature_store_engine_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = FeatureStoreEngine::open(dir.path()).unwrap();
+    let view_id = FeatureViewId::new("customer_360");
+
+    let view = FeatureViewDefinition::builder("customer_360", "cust_id")
+        .feature(FeatureSchema::builder("ltv", FeatureDataType::Float64).build())
+        .feature(FeatureSchema::builder("orders", FeatureDataType::Int64).build())
+        .build();
+
+    engine.register_view(view, None).unwrap();
+
+    let mut batch = FeatureBatch::new(Some(view_id.clone()));
+    batch.push(
+        FeatureRecord::new("customer_360", "c-100", 5000)
+            .with_feature("ltv", 1250.50f64)
+            .with_feature("orders", 12i64),
+    );
+    batch.push(
+        FeatureRecord::new("customer_360", "c-200", 5000)
+            .with_feature("ltv", 450.0f64)
+            .with_feature("orders", 3i64),
+    );
+
+    // Ingest with dual-write
+    engine.ingest_batch(&batch).unwrap();
+
+    // Online verification
+    let on_req = OnlineFeatureRequest::new("customer_360", vec![EntityId::new("c-100")]);
+    let on_res = engine.get_online(&on_req).unwrap();
+    assert_eq!(on_res.records.len(), 1);
+    assert_eq!(on_res.records[0].get("ltv"), Some(&FeatureValue::Float64(1250.50)));
+
+    // Offline historical query verification
+    let hist_req = HistoricalFeatureRequest {
+        view_id,
+        entity_keys: vec![EntityId::new("c-200")],
+        feature_names: vec![FeatureName::new("orders")],
+        start_time_millis: 1000,
+        end_time_millis: 6000,
+        as_of_timestamps: None,
+    };
+    let hist_res = engine.query_historical(&hist_req).unwrap();
+    assert_eq!(hist_res.total_rows, 1);
+}
+
