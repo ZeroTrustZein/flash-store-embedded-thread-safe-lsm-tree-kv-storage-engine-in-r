@@ -426,3 +426,211 @@ fn test_unified_feature_store_engine_end_to_end() {
     assert_eq!(hist_res.total_rows, 1);
 }
 
+#[test]
+fn test_feature_store_adapter_persistence_and_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = OptionsBuilder::new().dir(dir.path()).create_if_missing(true).build();
+    let db = std::sync::Arc::new(FlashStore::open(opts).unwrap());
+    let adapter = FeatureStoreAdapter::new(db);
+
+    let view = FeatureViewDefinition::builder("user_metrics", "user_id")
+        .feature(FeatureSchema::builder("score", FeatureDataType::Float64).build())
+        .build();
+    adapter.save_view(&view).unwrap();
+
+    let loaded_view = adapter.load_view(&view.id).unwrap();
+    assert!(loaded_view.is_some());
+    assert_eq!(loaded_view.unwrap().id.as_str(), "user_metrics");
+
+    let rec1 = FeatureRecord::new("user_metrics", "u-101", 1000).with_feature("score", 95.0f64);
+    let rec2 = FeatureRecord::new("user_metrics", "u-102", 1000).with_feature("score", 82.5f64);
+    adapter.put_records_batch(&[rec1.clone(), rec2.clone()]).unwrap();
+
+    let retrieved = adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap();
+    assert!(retrieved.is_some());
+    assert_eq!(retrieved.unwrap().get("score"), Some(&FeatureValue::Float64(95.0)));
+
+    let entities = adapter.entity_keys_for_view(&view.id).unwrap();
+    assert_eq!(entities.len(), 2);
+
+    let snapshot = adapter.create_snapshot("snap_v1").unwrap();
+    assert_eq!(snapshot.name, "snap_v1");
+    assert_eq!(snapshot.records.len(), 2);
+    assert_eq!(snapshot.views.len(), 1);
+
+    // Delete a record
+    adapter.delete_record(&view.id, &EntityId::new("u-101")).unwrap();
+    assert!(adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap().is_none());
+
+    // Restore snapshot
+    adapter.restore_snapshot(&snapshot).unwrap();
+    let restored = adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap();
+    assert!(restored.is_some());
+    assert_eq!(restored.unwrap().get("score"), Some(&FeatureValue::Float64(95.0)));
+}
+
+#[test]
+fn test_feature_metrics_tracker_and_durations() {
+    let tracker = FeatureMetricsTracker::new();
+    tracker.record_online_write();
+    tracker.record_write_duration(std::time::Duration::from_millis(5));
+    tracker.record_online_read(2, 8);
+    tracker.record_ingested(100);
+    tracker.record_batch_ingested(25);
+    tracker.record_cache_hit();
+    tracker.record_cache_hit();
+    tracker.record_cache_miss();
+    tracker.record_window_emitted(10);
+    tracker.record_drift_alert();
+
+    let snap = tracker.snapshot();
+    assert_eq!(snap.online_writes, 1);
+    assert_eq!(snap.online_reads, 2);
+    assert_eq!(snap.records_ingested, 100);
+    assert_eq!(snap.batches_ingested, 1);
+    assert_eq!(snap.cache_hits, 2);
+    assert_eq!(snap.cache_misses, 1);
+    assert!((snap.cache_hit_rate - (2.0 / 3.0)).abs() < 1e-4);
+    assert_eq!(snap.window_emits, 10);
+    assert_eq!(snap.drift_alerts, 1);
+    assert_eq!(snap.read_latency.count, 1);
+    assert_eq!(snap.write_latency.count, 1);
+}
+
+#[test]
+fn test_drift_detector_and_statistical_shift() {
+    let detector = DriftDetector::new(3.0);
+    let feat_clicks = FeatureName::new("clicks_per_sec");
+
+    // Baseline: mean 50, std_dev 5
+    let baseline = BaselineFeatureDistribution::new(50.0, 5.0, 30.0, 70.0, 1000);
+    detector.set_baseline(feat_clicks.clone(), baseline);
+
+    // 1. Normal accumulator around mean 52 -> z-score = 2/5 = 0.4 < 3.0 (no drift)
+    let mut normal_acc = StreamingAccumulator::new();
+    for v in [50.0, 52.0, 51.0, 53.0, 54.0] {
+        normal_acc.update(v);
+    }
+    let mut map1 = std::collections::HashMap::new();
+    map1.insert(feat_clicks.clone(), normal_acc);
+    let rep1 = detector.evaluate_accumulators(&map1);
+    assert!(!rep1.is_drift_detected());
+    assert!(rep1.drifted_features.is_empty());
+
+    // 2. Drifted accumulator around mean 80 -> z-score = (80-50)/5 = 6.0 > 3.0 (drift detected!)
+    let mut drifted_acc = StreamingAccumulator::new();
+    for v in [78.0, 80.0, 82.0, 79.0, 81.0] {
+        drifted_acc.update(v);
+    }
+    let mut map2 = std::collections::HashMap::new();
+    map2.insert(feat_clicks.clone(), drifted_acc);
+    let rep2 = detector.evaluate_accumulators(&map2);
+    assert!(rep2.is_drift_detected());
+    assert_eq!(rep2.drifted_features, vec![feat_clicks.clone()]);
+    assert!(rep2.drift_scores.get(&feat_clicks).unwrap() >= &5.0);
+    assert!(!rep2.warnings.is_empty());
+}
+
+#[test]
+fn test_feature_events_broadcasting_and_collecting() {
+    let broadcaster = FeatureEventBroadcaster::new();
+    let collector = std::sync::Arc::new(FeatureCollectingEventHandler::new());
+    broadcaster.add_handler(collector.clone());
+
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called_clone = called.clone();
+    broadcaster.add_handler(std::sync::Arc::new(FeatureCallbackEventHandler::new(move |_ev| {
+        called_clone.store(true, std::sync::atomic::Ordering::Relaxed);
+    })));
+
+    assert_eq!(broadcaster.handler_count(), 2);
+
+    let event = FeatureEvent::RecordIngested {
+        view_id: FeatureViewId::new("click_view"),
+        entity_id: EntityId::new("user_1"),
+        timestamp: FeatureEvent::now_ms(),
+    };
+    broadcaster.broadcast(&event);
+
+    assert!(called.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(collector.count(), 1);
+    let events = collector.collected_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].view_id().unwrap().as_str(), "click_view");
+
+    collector.clear();
+    assert_eq!(collector.count(), 0);
+}
+
+#[test]
+fn test_feature_sync_coordinator_bidirectional_and_consistency() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = FeatureStoreEngine::open(dir.path()).unwrap();
+    let view_id = FeatureViewId::new("user_profile_sync");
+
+    let view = FeatureViewDefinition::builder("user_profile_sync", "uid")
+        .feature(FeatureSchema::builder("credit_score", FeatureDataType::Float64).build())
+        .build();
+    engine.register_view(view, None).unwrap();
+
+    let mut batch = FeatureBatch::new(Some(view_id.clone()));
+    batch.push(
+        FeatureRecord::new("user_profile_sync", "u1", 1000).with_feature("credit_score", 720.0f64),
+    );
+    batch.push(
+        FeatureRecord::new("user_profile_sync", "u2", 1000).with_feature("credit_score", 680.0f64),
+    );
+    engine.ingest_batch(&batch).unwrap();
+
+    // Check consistency
+    let report = engine.verify_consistency(&view_id).unwrap();
+    assert!(report.is_consistent);
+    assert_eq!(report.matching_count, 2);
+    assert_eq!(report.online_count, 2);
+    assert_eq!(report.offline_count, 2);
+
+    // Sync online to offline
+    let sync_res = engine.sync_online_to_offline(&view_id).unwrap();
+    assert_eq!(sync_res.rows_synced, 2);
+
+    // Sync offline to online (2 from batch + 2 from online_to_offline = 4 rows in columnar)
+    let backfill_res = engine.sync_offline_to_online(&view_id).unwrap();
+    assert_eq!(backfill_res.rows_synced, 4);
+}
+
+#[test]
+fn test_feature_store_engine_subsystems_integration() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = FeatureStoreEngine::open(dir.path()).unwrap();
+    let view_id = FeatureViewId::new("sensor_stream_view");
+
+    let view = FeatureViewDefinition::builder(view_id.as_str(), "sensor_id")
+        .feature(FeatureSchema::builder("temperature", FeatureDataType::Float64).build())
+        .build();
+    engine.register_view(view, None).unwrap();
+
+    let collector = std::sync::Arc::new(FeatureCollectingEventHandler::new());
+    engine.add_event_handler(collector.clone());
+
+    let rec = FeatureRecord::new(view_id.as_str(), "s-101", 1234)
+        .with_feature("temperature", 24.5f64);
+    engine.put_online(&rec).unwrap();
+
+    let req = OnlineFeatureRequest::new(view_id.as_str(), vec![EntityId::new("s-101")]);
+    let res = engine.get_online(&req).unwrap();
+    assert_eq!(res.records.len(), 1);
+
+    let metrics = engine.metrics();
+    assert!(metrics.online_writes >= 1);
+    assert!(metrics.online_reads >= 1);
+    assert!(collector.count() >= 2);
+
+    // Snapshot on engine
+    let snap = engine.create_snapshot("engine_snap_1").unwrap();
+    assert_eq!(snap.records.len(), 1);
+
+    // Restore on engine
+    assert!(engine.restore_snapshot(&snap).is_ok());
+}
+
+

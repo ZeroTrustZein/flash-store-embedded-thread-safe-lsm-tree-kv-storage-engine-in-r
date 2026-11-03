@@ -173,15 +173,19 @@ pub mod wal;
 
 pub use feature_store as features;
 pub use feature_store::{
-    AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, ColumnarStore,
-    EntityId, ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord,
-    FeatureSchema, FeatureSchemaBuilder, FeatureStoreEngine, FeatureStoreKey,
-    FeatureStreamPipeline, FeatureValue, FeatureViewBuilder, FeatureViewDefinition, FeatureViewId,
-    HistoricalFeatureRequest, HistoricalFeatureResponse, OfflineColumnarStore,
-    OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore, OnlineStore,
-    ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
-    ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
-    StreamEvent, StreamingAccumulator, StreamingPipeline, WindowType, PARQUET_MAGIC,
+    AggregationFunction, BaselineFeatureDistribution, ColumnChunk, ColumnChunkMetadata,
+    ColumnDescriptor, ColumnarStore, ConsistencyReport, DriftDetector, DriftReport, EntityId,
+    ExtractorSpec, FeatureBatch, FeatureCallbackEventHandler, FeatureCollectingEventHandler,
+    FeatureDataType, FeatureEvent, FeatureEventBroadcaster, FeatureEventHandler,
+    FeatureMetricsEventHandler, FeatureMetricsSnapshot, FeatureMetricsTracker, FeatureName, FeatureRecord,
+    FeatureSchema, FeatureSchemaBuilder, FeatureStoreAdapter, FeatureStoreEngine, FeatureStoreKey,
+    FeatureStoreSnapshot, FeatureStreamPipeline, FeatureSyncCoordinator, FeatureValue,
+    FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
+    HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest, OnlineFeatureResponse,
+    OnlineFeatureStore, OnlineStore, ParquetCompression, ParquetEncoding, ParquetFileMetadata,
+    ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup,
+    RowGroupMetadata, StreamEvent, StreamingAccumulator, StreamingPipeline, SyncReport, WindowType,
+    PARQUET_MAGIC, PREFIX_FS_ENTITY, PREFIX_FS_ONLINE, PREFIX_FS_SNAPSHOT, PREFIX_FS_VIEW,
 };
 
 pub use agent::{
@@ -285,15 +289,20 @@ pub mod prelude {
     pub use crate::engine::{FlashStore, Stats};
     pub use crate::error::{FlashStoreError, Result};
     pub use crate::feature_store::{
-        AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, ColumnarStore,
-        EntityId, ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord,
-        FeatureSchema, FeatureSchemaBuilder, FeatureStoreEngine, FeatureStoreKey,
-        FeatureStreamPipeline, FeatureValue, FeatureViewBuilder, FeatureViewDefinition,
+        AggregationFunction, BaselineFeatureDistribution, ColumnChunk, ColumnChunkMetadata,
+        ColumnDescriptor, ColumnarStore, ConsistencyReport, DriftDetector, DriftReport, EntityId,
+        ExtractorSpec, FeatureBatch, FeatureCallbackEventHandler, FeatureCollectingEventHandler,
+        FeatureDataType, FeatureEvent, FeatureEventBroadcaster, FeatureEventHandler,
+        FeatureMetricsEventHandler, FeatureMetricsSnapshot, FeatureMetricsTracker, FeatureName,
+        FeatureRecord, FeatureSchema, FeatureSchemaBuilder, FeatureStoreAdapter,
+        FeatureStoreEngine, FeatureStoreKey, FeatureStoreSnapshot, FeatureStreamPipeline,
+        FeatureSyncCoordinator, FeatureValue, FeatureViewBuilder, FeatureViewDefinition,
         FeatureViewId, HistoricalFeatureRequest, HistoricalFeatureResponse, OfflineColumnarStore,
         OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore, OnlineStore,
         ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
         ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
-        StreamEvent, StreamingAccumulator, StreamingPipeline, WindowType, PARQUET_MAGIC,
+        StreamEvent, StreamingAccumulator, StreamingPipeline, SyncReport, WindowType,
+        PARQUET_MAGIC, PREFIX_FS_ENTITY, PREFIX_FS_ONLINE, PREFIX_FS_SNAPSHOT, PREFIX_FS_VIEW,
     };
     pub use crate::iterator::{
         MemtableIterator, MergingIterator, SSTableIterator, StorageIterator,
