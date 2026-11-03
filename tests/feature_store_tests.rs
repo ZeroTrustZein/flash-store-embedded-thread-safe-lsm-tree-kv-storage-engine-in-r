@@ -76,14 +76,18 @@ fn test_feature_schema_strictness_and_nullability() {
 
     assert!(non_null_feat.validate(&FeatureValue::Int64(42)).is_ok());
     assert!(non_null_feat.validate(&FeatureValue::Null).is_err());
-    assert!(non_null_feat.validate(&FeatureValue::String("42".into())).is_err());
+    assert!(non_null_feat
+        .validate(&FeatureValue::String("42".into()))
+        .is_err());
 
     let null_feat = FeatureSchema::builder("user_alias", FeatureDataType::String)
         .nullable(true)
         .build();
 
     assert!(null_feat.validate(&FeatureValue::Null).is_ok());
-    assert!(null_feat.validate(&FeatureValue::String("anon".into())).is_ok());
+    assert!(null_feat
+        .validate(&FeatureValue::String("anon".into()))
+        .is_ok());
     assert!(null_feat.validate(&FeatureValue::Int32(100)).is_err());
 }
 
@@ -148,7 +152,7 @@ fn test_feature_record_and_batch_serialization() {
 
 #[test]
 fn test_streaming_event_and_welford_accumulator() {
-    let mut event = StreamEvent::new("ev-001", "payment_event", "user-42", 1700001000)
+    let event = StreamEvent::new("ev-001", "payment_event", "user-42", 1700001000)
         .with_field("amount", FeatureValue::Float64(120.50))
         .with_field("currency", FeatureValue::String("USD".into()));
 
@@ -178,11 +182,15 @@ fn test_parquet_schema_and_row_group_metadata() {
     assert_eq!(&PARQUET_MAGIC, b"PAR1");
 
     let col_id = ColumnDescriptor::required("row_id", ParquetPhysicalType::Int64);
-    let col_embedding = ColumnDescriptor::optional("embedding", ParquetPhysicalType::FixedLenByteArray(64));
+    let col_embedding =
+        ColumnDescriptor::optional("embedding", ParquetPhysicalType::FixedLenByteArray(64));
     let schema = ParquetSchema::new("features_parquet", vec![col_id, col_embedding]);
 
     assert_eq!(schema.num_columns(), 2);
-    assert_eq!(schema.get_column("row_id").unwrap().physical_type, ParquetPhysicalType::Int64);
+    assert_eq!(
+        schema.get_column("row_id").unwrap().physical_type,
+        ParquetPhysicalType::Int64
+    );
 
     let chunk = ColumnChunk {
         metadata: ColumnChunkMetadata {

@@ -513,7 +513,10 @@ impl FeatureSchema {
     }
 
     /// Builder entry point.
-    pub fn builder(name: impl Into<FeatureName>, data_type: FeatureDataType) -> FeatureSchemaBuilder {
+    pub fn builder(
+        name: impl Into<FeatureName>,
+        data_type: FeatureDataType,
+    ) -> FeatureSchemaBuilder {
         FeatureSchemaBuilder::new(name, data_type)
     }
 
@@ -617,7 +620,10 @@ impl FeatureViewDefinition {
     }
 
     /// Builder entry point.
-    pub fn builder(id: impl Into<FeatureViewId>, entity_key: impl Into<String>) -> FeatureViewBuilder {
+    pub fn builder(
+        id: impl Into<FeatureViewId>,
+        entity_key: impl Into<String>,
+    ) -> FeatureViewBuilder {
         FeatureViewBuilder::new(id, entity_key)
     }
 
@@ -726,7 +732,11 @@ impl FeatureRecord {
     }
 
     /// Adds a feature value to this record (builder style).
-    pub fn with_feature(mut self, name: impl Into<FeatureName>, value: impl Into<FeatureValue>) -> Self {
+    pub fn with_feature(
+        mut self,
+        name: impl Into<FeatureName>,
+        value: impl Into<FeatureValue>,
+    ) -> Self {
         self.values.insert(name.into(), value.into());
         self
     }
@@ -738,12 +748,12 @@ impl FeatureRecord {
 
     /// Serializes this record to binary using bincode.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        bincode::serialize(self).map_err(|e| FlashStoreError::BincodeError(e))
+        bincode::serialize(self).map_err(FlashStoreError::BincodeError)
     }
 
     /// Deserializes a record from binary bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        bincode::deserialize(bytes).map_err(|e| FlashStoreError::BincodeError(e))
+        bincode::deserialize(bytes).map_err(FlashStoreError::BincodeError)
     }
 }
 
@@ -1092,7 +1102,7 @@ impl Default for PipelineConfig {
 // ============================================================================
 
 /// Magic bytes identifying Parquet and FlashColumnar files: `PAR1`.
-pub const PARQUET_MAGIC: [u8; 4] = [b'P', b'A', b'R', b'1'];
+pub const PARQUET_MAGIC: [u8; 4] = *b"PAR1";
 
 /// Physical column storage types following the Parquet columnar specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1467,7 +1477,10 @@ pub trait OfflineColumnarStore: Send + Sync {
     fn write_row_group(&mut self, row_group: RowGroup) -> Result<RowGroupMetadata>;
 
     /// Executes a point-in-time historical query.
-    fn query_historical(&self, request: &HistoricalFeatureRequest) -> Result<HistoricalFeatureResponse>;
+    fn query_historical(
+        &self,
+        request: &HistoricalFeatureRequest,
+    ) -> Result<HistoricalFeatureResponse>;
 }
 
 // ============================================================================
@@ -1505,8 +1518,8 @@ mod tests {
         assert_eq!(i.as_i64(), Some(42));
         assert_eq!(i.to_f64(), Some(42.0));
 
-        let f = FeatureValue::from(3.1415f64);
-        assert!((f.as_f64().unwrap() - 3.1415).abs() < 1e-6);
+        let f = FeatureValue::from(4.1234f64);
+        assert!((f.as_f64().unwrap() - 4.1234).abs() < 1e-6);
 
         let s = FeatureValue::from("flash-store");
         assert_eq!(s.as_str(), Some("flash-store"));

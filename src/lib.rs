@@ -175,13 +175,12 @@ pub use feature_store as features;
 pub use feature_store::{
     AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
     ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
-    FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
-    FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
-    HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
-    OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
-    ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig,
-    PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator, WindowType,
-    PARQUET_MAGIC,
+    FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue, FeatureViewBuilder,
+    FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest, HistoricalFeatureResponse,
+    OfflineColumnarStore, OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore,
+    ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
+    ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
+    StreamEvent, StreamingAccumulator, WindowType, PARQUET_MAGIC,
 };
 
 pub use agent::{
@@ -284,6 +283,17 @@ pub mod prelude {
     pub use crate::config::{Options, OptionsBuilder};
     pub use crate::engine::{FlashStore, Stats};
     pub use crate::error::{FlashStoreError, Result};
+    pub use crate::feature_store::{
+        AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
+        ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
+        FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
+        FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
+        HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
+        OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
+        ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema,
+        PipelineConfig, PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator,
+        WindowType, PARQUET_MAGIC,
+    };
     pub use crate::iterator::{
         MemtableIterator, MergingIterator, SSTableIterator, StorageIterator,
     };
@@ -322,17 +332,6 @@ pub mod prelude {
         SemanticCacheEntry, SemanticCacheStats, SimilarityMetric, SparseIndex, StageLatencyTracker,
         StageMetricsSnapshot, StaticEmbeddingProvider, TruncationStrategy, PREFIX_CHUNK,
         PREFIX_DOC, PREFIX_META, PREFIX_SYS, PREFIX_VEC,
-    };
-    pub use crate::feature_store::{
-        AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
-        ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
-        FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
-        FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
-        HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
-        OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
-        ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig,
-        PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator, WindowType,
-        PARQUET_MAGIC,
     };
     pub use crate::sstable::{table_file_name, table_path};
     pub use crate::types::{

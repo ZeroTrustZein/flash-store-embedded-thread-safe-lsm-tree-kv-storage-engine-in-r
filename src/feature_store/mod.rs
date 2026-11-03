@@ -11,11 +11,10 @@ pub mod types;
 pub use types::{
     AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
     ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
-    FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
-    FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
-    HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
-    OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
-    ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig,
-    PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator, WindowType,
-    PARQUET_MAGIC,
+    FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue, FeatureViewBuilder,
+    FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest, HistoricalFeatureResponse,
+    OfflineColumnarStore, OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore,
+    ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
+    ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
+    StreamEvent, StreamingAccumulator, WindowType, PARQUET_MAGIC,
 };
