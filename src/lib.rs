@@ -161,6 +161,7 @@ pub mod compaction;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod feature_store;
 pub mod iterator;
 pub mod manifest;
 pub mod mcp;
@@ -169,6 +170,19 @@ pub mod rag;
 pub mod sstable;
 pub mod types;
 pub mod wal;
+
+pub use feature_store as features;
+pub use feature_store::{
+    AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
+    ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
+    FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
+    FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
+    HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
+    OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
+    ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig,
+    PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator, WindowType,
+    PARQUET_MAGIC,
+};
 
 pub use agent::{
     compute_aggregate_score, create_standard_tool_registry, format_revision_prompt,
@@ -308,6 +322,17 @@ pub mod prelude {
         SemanticCacheEntry, SemanticCacheStats, SimilarityMetric, SparseIndex, StageLatencyTracker,
         StageMetricsSnapshot, StaticEmbeddingProvider, TruncationStrategy, PREFIX_CHUNK,
         PREFIX_DOC, PREFIX_META, PREFIX_SYS, PREFIX_VEC,
+    };
+    pub use crate::feature_store::{
+        AggregationFunction, ColumnChunk, ColumnChunkMetadata, ColumnDescriptor, EntityId,
+        ExtractorSpec, FeatureBatch, FeatureDataType, FeatureName, FeatureRecord, FeatureSchema,
+        FeatureSchemaBuilder, FeatureStoreKey, FeatureStreamPipeline, FeatureValue,
+        FeatureViewBuilder, FeatureViewDefinition, FeatureViewId, HistoricalFeatureRequest,
+        HistoricalFeatureResponse, OfflineColumnarStore, OnlineFeatureRequest,
+        OnlineFeatureResponse, OnlineFeatureStore, ParquetCompression, ParquetEncoding,
+        ParquetFileMetadata, ParquetLogicalType, ParquetPhysicalType, ParquetSchema, PipelineConfig,
+        PipelineId, RowGroup, RowGroupMetadata, StreamEvent, StreamingAccumulator, WindowType,
+        PARQUET_MAGIC,
     };
     pub use crate::sstable::{table_file_name, table_path};
     pub use crate::types::{

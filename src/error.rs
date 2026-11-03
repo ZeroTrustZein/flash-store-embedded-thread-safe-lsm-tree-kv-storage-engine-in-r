@@ -47,6 +47,15 @@ pub enum FlashStoreError {
     #[error("MCP error: {0}")]
     Mcp(String),
 
+    #[error("Feature store error: {0}")]
+    FeatureStore(String),
+
+    #[error("Columnar storage error: {0}")]
+    Columnar(String),
+
+    #[error("Feature extraction error: {0}")]
+    Extraction(String),
+
     #[error("Other error: {0}")]
     Other(String),
 }
