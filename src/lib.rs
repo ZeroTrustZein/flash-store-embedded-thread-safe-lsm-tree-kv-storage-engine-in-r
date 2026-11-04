@@ -14,6 +14,7 @@
 //! - **RAG & Reranker Subsystem**: Native hybrid BM25/vector retrieval, cross-encoder reranking, semantic caching, and LLM context assembly.
 //! - **Multi-Agent Workflow Subsystem**: Autonomous task graph orchestration, adaptive routing, stateful reflection loops, dynamic tool calling, episodic memory, and telemetry.
 //! - **Model Context Protocol (MCP) Subsystem**: Native JSON-RPC 2.0 endpoints exposing LSM storage, RAG search, and agent swarm tools/resources/prompts to LLM host clients.
+//! - **Feature Store Subsystem**: Real-time online serving backed by LSM-tree, analytical historical queries via Parquet-compatible columnar partitions, streaming window aggregation, and statistical drift detection.
 //!
 //! ## Quick Start
 //!
@@ -149,6 +150,38 @@
 //! drop(client);
 //! server_transport.close();
 //! let _ = handle.join();
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Real-Time Feature Store Quick Start
+//!
+//! ```rust
+//! use flash_store::prelude::*;
+//!
+//! # fn main() -> Result<()> {
+//! # let dir = tempfile::tempdir().unwrap();
+//! let engine = FeatureStoreEngine::open(dir.path())?;
+//!
+//! let view = FeatureViewDefinition::builder("user_features", "user_id")
+//!     .description("User behavioral features")
+//!     .feature(FeatureSchema::builder("click_count", FeatureDataType::Int64).build())
+//!     .feature(FeatureSchema::builder("ctr", FeatureDataType::Float64).build())
+//!     .build();
+//! engine.register_view(view, None)?;
+//!
+//! let mut batch = FeatureBatch::new(Some("user_features".into()));
+//! batch.push(
+//!     FeatureRecord::new("user_features", "usr_101", 1_700_000_000_000)
+//!         .with_feature("click_count", 42i64)
+//!         .with_feature("ctr", 0.085f64)
+//! );
+//! engine.ingest_batch(&batch)?;
+//!
+//! let req = OnlineFeatureRequest::new("user_features", vec!["usr_101".into()]);
+//! let resp = engine.get_online(&req)?;
+//! assert_eq!(resp.records.len(), 1);
+//! assert_eq!(resp.records[0].get("click_count").unwrap().as_i64(), Some(42));
 //! # Ok(())
 //! # }
 //! ```
