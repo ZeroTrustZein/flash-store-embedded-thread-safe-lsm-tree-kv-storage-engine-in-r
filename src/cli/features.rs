@@ -22,11 +22,11 @@ pub use crate::cli::rag::parse_output_format;
 use crate::cli::{open_db, GlobalOpts, OutputFormat};
 use crate::error::{FlashStoreError, Result};
 use crate::feature_store::{
-    AggregationFunction, ConsistencyReport, DriftReport, EntityId, ExtractorSpec, FeatureBatch,
+    AggregationFunction, BaselineFeatureDistribution, EntityId, ExtractorSpec, FeatureBatch,
     FeatureDataType, FeatureName, FeatureRecord, FeatureSchema, FeatureStoreEngine,
-    FeatureStoreSnapshot, FeatureValue, FeatureViewBuilder, FeatureViewDefinition, FeatureViewId,
-    HistoricalFeatureRequest, HistoricalFeatureResponse, OnlineFeatureRequest,
-    OnlineFeatureResponse, PipelineConfig, StreamEvent, StreamingPipeline, SyncReport, WindowType,
+    FeatureStreamPipeline, FeatureValue, FeatureViewBuilder, FeatureViewId,
+    HistoricalFeatureRequest, OnlineFeatureRequest, PipelineConfig, PipelineId, StreamEvent,
+    StreamingAccumulator, WindowType,
 };
 
 /// All Feature Store subcommands.
@@ -313,7 +313,7 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
             let engine = open_feature_store(opts)?;
             let fmt = parse_output_format(&format, opts.json);
 
-            let mut builder = FeatureViewBuilder::new(&id, &entity_key);
+            let mut builder = FeatureViewBuilder::new(id.as_str(), &entity_key);
             if let Some(t) = ttl {
                 builder = builder.ttl_seconds(t);
             }
@@ -332,7 +332,7 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                 builder = builder.feature(f);
             }
 
-            let view = builder.build()?;
+            let view = builder.build();
             engine.register_view(view.clone(), None)?;
 
             if !opts.quiet {
@@ -360,11 +360,7 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                     )));
                 }
             } else {
-                let mut views = engine.adapter().list_views()?;
-                if views.is_empty() {
-                    // Fall back to scanning schemas from online store keys
-                    views = engine.adapter().list_views().unwrap_or_default();
-                }
+                let views = engine.adapter().list_views()?;
                 formatter::format_feature_views(&views, fmt);
             }
         }
@@ -409,7 +405,10 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                     engine.put_online(rec)?;
                 }
             } else {
-                let feature_batch = FeatureBatch::new(records.clone()).with_view_id(view_id);
+                let mut feature_batch = FeatureBatch::new(Some(view_id.clone()));
+                for rec in records {
+                    feature_batch.push(rec);
+                }
                 engine.ingest_batch(&feature_batch)?;
             }
 
@@ -471,15 +470,21 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                 ));
             }
 
-            let mut request = OnlineFeatureRequest::new(view_id, entity_keys);
+            let mut req_features = Vec::new();
             if let Some(fnames) = features {
                 for f in fnames.split(',') {
                     let trimmed = f.trim();
                     if !trimmed.is_empty() {
-                        request = request.with_feature(FeatureName::new(trimmed));
+                        req_features.push(FeatureName::new(trimmed));
                     }
                 }
             }
+
+            let request = if req_features.is_empty() {
+                OnlineFeatureRequest::new(view_id, entity_keys)
+            } else {
+                OnlineFeatureRequest::new(view_id, entity_keys).with_features(req_features)
+            };
 
             let response = engine.get_online(&request)?;
             formatter::format_online_feature_response(&response, fmt);
@@ -592,14 +597,15 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
             };
 
             let config = PipelineConfig {
-                window: window_type,
+                id: PipelineId::new(format!("{}-stream", view)),
                 watermark_delay_millis: watermark_delay,
-                max_out_of_order_millis: watermark_delay * 2,
+                batch_size: 1000,
+                flush_interval_millis: 1000,
             };
 
             let mut pipeline = engine.create_pipeline(view_id.clone(), config);
             for ext_spec in extractors {
-                let spec = parse_extractor_spec(&ext_spec)?;
+                let spec = parse_extractor_spec(&ext_spec, window_type)?;
                 pipeline.add_extractor(spec);
             }
 
@@ -616,17 +622,26 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
 
             let mut emitted_records = Vec::new();
             for ev in events_to_process {
-                let emitted = pipeline.ingest_event(ev)?;
+                let emitted = pipeline.process_event(ev)?;
                 emitted_records.extend(emitted);
             }
 
             if flush {
-                let flushed = pipeline.flush_windows();
+                let flushed = pipeline.flush()?;
                 emitted_records.extend(flushed);
             }
 
             if ingest && !emitted_records.is_empty() {
-                let batch = FeatureBatch::new(emitted_records.clone()).with_view_id(view_id);
+                // Coerce aggregated numeric values to the declared view schema
+                if let Some(view) = engine.online_store().get_view(&view_id)? {
+                    for rec in emitted_records.iter_mut() {
+                        coerce_record_to_schema(rec, &view);
+                    }
+                }
+                let mut batch = FeatureBatch::new(Some(view_id));
+                for r in emitted_records.clone() {
+                    batch.push(r);
+                }
                 engine.ingest_batch(&batch)?;
             }
 
@@ -644,7 +659,7 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
             feature,
             set_baseline,
             evaluate,
-            threshold,
+            threshold: _,
             format,
         } => {
             let engine = open_feature_store(opts)?;
@@ -652,9 +667,16 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
             let fname = FeatureName::new(&feature);
             let detector = engine.drift_detector();
 
-            if let Some(base_str) = set_baseline {
-                let (mean, std_dev, count) = parse_distribution_triplet(&base_str)?;
-                detector.set_baseline(&fname, mean, std_dev, count);
+            if let Some(ref base_str) = set_baseline {
+                let (mean, std_dev, count) = parse_distribution_triplet(base_str)?;
+                let dist = BaselineFeatureDistribution::new(
+                    mean,
+                    std_dev,
+                    mean - 3.0 * std_dev,
+                    mean + 3.0 * std_dev,
+                    count,
+                );
+                detector.set_baseline(fname.clone(), dist);
                 if !opts.quiet {
                     println!(
                         "Baseline set for '{}': mean={}, std_dev={}, count={}",
@@ -664,15 +686,18 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
             }
 
             if let Some(eval_str) = evaluate {
-                let (mean, _std_dev, count) = parse_distribution_triplet(&eval_str)?;
+                let (mean, std_dev, count) = parse_distribution_triplet(&eval_str)?;
+                let mut acc = StreamingAccumulator::new();
+                acc.count = count;
+                acc.mean = mean;
+                acc.m2 = std_dev * std_dev * (count as f64);
                 let mut current_map = HashMap::new();
-                current_map.insert(fname.clone(), (mean, count));
+                current_map.insert(fname, acc);
 
-                let report = detector.evaluate_drift(&current_map, threshold);
+                let report = detector.evaluate_accumulators(&current_map);
                 formatter::format_drift_report(&report, fmt);
             } else if set_baseline.is_none() {
-                // If neither flag given, evaluate default drift report
-                let report = detector.evaluate_drift(&HashMap::new(), threshold);
+                let report = detector.evaluate_accumulators(&HashMap::new());
                 formatter::format_drift_report(&report, fmt);
             }
         }
@@ -687,9 +712,8 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
 
             match action.to_lowercase().as_str() {
                 "create" => {
-                    let snap_name = name.unwrap_or_else(|| {
-                        format!("snapshot_{}", now_epoch_millis())
-                    });
+                    let snap_name =
+                        name.unwrap_or_else(|| format!("snapshot_{}", now_epoch_millis()));
                     let snapshot = engine.create_snapshot(&snap_name)?;
                     formatter::format_feature_snapshot_summary(&snapshot, fmt);
                 }
@@ -697,9 +721,13 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                     let snap_name = name.ok_or_else(|| {
                         FlashStoreError::FeatureStore("Snapshot name required for restore".into())
                     })?;
-                    let snapshot = engine.adapter().load_snapshot(&snap_name)?.ok_or_else(|| {
-                        FlashStoreError::FeatureStore(format!("Snapshot '{}' not found", snap_name))
-                    })?;
+                    let snapshot =
+                        engine.adapter().load_snapshot(&snap_name)?.ok_or_else(|| {
+                            FlashStoreError::FeatureStore(format!(
+                                "Snapshot '{}' not found",
+                                snap_name
+                            ))
+                        })?;
                     engine.restore_snapshot(&snapshot)?;
                     if !opts.quiet {
                         println!("Snapshot '{}' restored successfully.", snap_name);
@@ -711,7 +739,8 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
                         OutputFormat::Json => {
                             println!(
                                 "{}",
-                                serde_json::to_string_pretty(&snapshots).unwrap_or_else(|_| "[]".into())
+                                serde_json::to_string_pretty(&snapshots)
+                                    .unwrap_or_else(|_| "[]".into())
                             );
                         }
                         OutputFormat::Tsv => {
@@ -769,7 +798,9 @@ pub fn run_features_command(cmd: FeaturesCmd, opts: &GlobalOpts) -> Result<()> {
 
             if let Some(ent) = entity {
                 let entity_id = EntityId::new(ent);
-                engine.online_store().delete_features(&view_id, &entity_id)?;
+                engine
+                    .online_store()
+                    .delete_features(&view_id, &entity_id)?;
                 if !opts.quiet {
                     println!(
                         "Deleted features for entity '{}' in view '{}'.",
@@ -801,29 +832,66 @@ pub fn now_epoch_millis() -> i64 {
 }
 
 /// Parses a list of feature schema specifications in format `name:type[:nullable]`.
+/// Allows comma-separated specs within items or across multiple items.
 pub fn parse_feature_schemas(specs: &[String]) -> Result<Vec<FeatureSchema>> {
-    let mut schemas = Vec::with_capacity(specs.len());
+    let mut schemas = Vec::new();
     for spec in specs {
-        let parts: Vec<&str> = spec.split(':').map(|s| s.trim()).collect();
-        if parts.is_empty() || parts[0].is_empty() {
-            continue;
-        }
-
-        let name = parts[0];
-        let dtype_str = parts.get(1).copied().unwrap_or("string");
-        let dtype = parse_feature_data_type(dtype_str)?;
-
-        let mut schema = FeatureSchema::new(name, dtype);
-        if let Some(nullable_str) = parts.get(2) {
-            if nullable_str.eq_ignore_ascii_case("nullable")
-                || nullable_str.eq_ignore_ascii_case("true")
-            {
-                schema = schema.nullable(true);
+        for s in spec.split(',') {
+            let item = s.trim();
+            if item.is_empty() {
+                continue;
             }
+            let parts: Vec<&str> = item.split(':').map(|p| p.trim()).collect();
+            if parts.is_empty() || parts[0].is_empty() {
+                continue;
+            }
+
+            let name = parts[0];
+            let dtype_str = parts.get(1).copied().unwrap_or("string");
+            let dtype = parse_feature_data_type(dtype_str)?;
+
+            let mut schema = FeatureSchema::builder(name, dtype);
+            if let Some(nullable_str) = parts.get(2) {
+                if nullable_str.eq_ignore_ascii_case("nullable")
+                    || nullable_str.eq_ignore_ascii_case("true")
+                {
+                    schema = schema.nullable(true);
+                } else if nullable_str.eq_ignore_ascii_case("false")
+                    || nullable_str.eq_ignore_ascii_case("required")
+                {
+                    schema = schema.nullable(false);
+                }
+            }
+            schemas.push(schema.build());
         }
-        schemas.push(schema);
     }
     Ok(schemas)
+}
+
+/// Coerces values in a `FeatureRecord` to match declared types in a `FeatureViewDefinition`.
+pub fn coerce_record_to_schema(
+    rec: &mut FeatureRecord,
+    view: &crate::feature_store::FeatureViewDefinition,
+) {
+    for f in &view.features {
+        if let Some(val) = rec.values.get_mut(&f.name) {
+            match (f.data_type, &*val) {
+                (FeatureDataType::Int64, FeatureValue::Float64(fval)) => {
+                    *val = FeatureValue::Int64(*fval as i64);
+                }
+                (FeatureDataType::Int32, FeatureValue::Float64(fval)) => {
+                    *val = FeatureValue::Int32(*fval as i32);
+                }
+                (FeatureDataType::Float32, FeatureValue::Float64(fval)) => {
+                    *val = FeatureValue::Float32(*fval as f32);
+                }
+                (FeatureDataType::Boolean, FeatureValue::Float64(fval)) => {
+                    *val = FeatureValue::Boolean(*fval != 0.0);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Parses a string representation into a `FeatureDataType`.
@@ -836,9 +904,12 @@ pub fn parse_feature_data_type(s: &str) -> Result<FeatureDataType> {
         "float" | "float64" | "f64" | "double" => Ok(FeatureDataType::Float64),
         "string" | "str" | "text" => Ok(FeatureDataType::String),
         "bytes" | "binary" => Ok(FeatureDataType::Bytes),
-        "json" => Ok(FeatureDataType::Json),
+        "timestamp" | "ts" => Ok(FeatureDataType::Timestamp),
+        "float_array" | "floats" => Ok(FeatureDataType::FloatArray),
+        "int_array" | "ints" => Ok(FeatureDataType::Int64Array),
+        "string_array" | "strings" => Ok(FeatureDataType::StringArray),
         other => Err(FlashStoreError::FeatureStore(format!(
-            "Unsupported feature data type '{}'. Supported: bool, int32, int64, float32, float64, string, bytes, json",
+            "Unsupported feature data type '{}'. Supported: bool, int32, int64, float32, float64, string, bytes, timestamp, float_array, int_array, string_array",
             other
         ))),
     }
@@ -874,12 +945,27 @@ pub fn parse_feature_value(val_str: &str, dtype: Option<FeatureDataType>) -> Fea
             }
             FeatureDataType::String => FeatureValue::String(val_str.to_string()),
             FeatureDataType::Bytes => FeatureValue::Bytes(val_str.as_bytes().to_vec()),
-            FeatureDataType::Json => {
-                if let Ok(jv) = serde_json::from_str::<serde_json::Value>(val_str) {
-                    FeatureValue::Json(jv)
-                } else {
-                    FeatureValue::String(val_str.to_string())
-                }
+            FeatureDataType::Timestamp => {
+                let v = val_str.parse::<i64>().unwrap_or(0);
+                FeatureValue::Timestamp(v)
+            }
+            FeatureDataType::FloatArray => {
+                let arr: Vec<f32> = val_str
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f32>().ok())
+                    .collect();
+                FeatureValue::FloatArray(arr)
+            }
+            FeatureDataType::Int64Array => {
+                let arr: Vec<i64> = val_str
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<i64>().ok())
+                    .collect();
+                FeatureValue::Int64Array(arr)
+            }
+            FeatureDataType::StringArray => {
+                let arr: Vec<String> = val_str.split(',').map(|s| s.trim().to_string()).collect();
+                FeatureValue::StringArray(arr)
             }
         }
     } else {
@@ -975,12 +1061,32 @@ fn json_value_to_feature_value(v: serde_json::Value) -> FeatureValue {
             }
         }
         serde_json::Value::String(s) => FeatureValue::String(s),
-        other => FeatureValue::Json(other),
+        serde_json::Value::Array(arr) => {
+            // Check if all floats
+            let mut floats = Vec::new();
+            let mut is_floats = true;
+            for item in &arr {
+                if let Some(f) = item.as_f64() {
+                    floats.push(f as f32);
+                } else {
+                    is_floats = false;
+                    break;
+                }
+            }
+            if is_floats && !floats.is_empty() {
+                return FeatureValue::FloatArray(floats);
+            }
+
+            // String array fallback
+            let strings: Vec<String> = arr.iter().map(|item| item.to_string()).collect();
+            FeatureValue::StringArray(strings)
+        }
+        other => FeatureValue::String(other.to_string()),
     }
 }
 
 /// Parses an extractor specification formatted as `feature_name:source_field:aggregation`.
-pub fn parse_extractor_spec(spec: &str) -> Result<ExtractorSpec> {
+pub fn parse_extractor_spec(spec: &str, window: WindowType) -> Result<ExtractorSpec> {
     let parts: Vec<&str> = spec.split(':').map(|s| s.trim()).collect();
     if parts.len() < 3 {
         return Err(FlashStoreError::FeatureStore(format!(
@@ -1008,7 +1114,7 @@ pub fn parse_extractor_spec(spec: &str) -> Result<ExtractorSpec> {
         }
     };
 
-    Ok(ExtractorSpec::new(feature_name, source_field, agg))
+    Ok(ExtractorSpec::new(feature_name, source_field, agg, window))
 }
 
 /// Parses a stream event in format `entity:feature_name:value[:timestamp]`.
@@ -1035,10 +1141,11 @@ pub fn parse_stream_event(ev_str: &str) -> Result<StreamEvent> {
         now_epoch_millis()
     };
 
-    let mut fields = HashMap::new();
-    fields.insert(fname, fval_num);
+    let event_id = format!("ev_{}_{}", entity.as_str(), ts);
+    let mut ev = StreamEvent::new(event_id, "feature_event", entity, ts);
+    ev = ev.with_field(fname, FeatureValue::Float64(fval_num));
 
-    Ok(StreamEvent::new(entity, ts, fields))
+    Ok(ev)
 }
 
 /// Parses a distribution triplet `mean,std_dev,sample_count`.
@@ -1074,23 +1181,23 @@ pub mod tests {
             "clicks:int64".into(),
             "spend:float64:nullable".into(),
             "active:bool".into(),
-            "metadata:json".into(),
+            "embedding:float_array".into(),
         ];
         let schemas = parse_feature_schemas(&specs).unwrap();
         assert_eq!(schemas.len(), 4);
         assert_eq!(schemas[0].name.as_str(), "clicks");
         assert_eq!(schemas[0].data_type, FeatureDataType::Int64);
-        assert!(!schemas[0].nullable);
+        assert!(schemas[0].is_nullable);
 
         assert_eq!(schemas[1].name.as_str(), "spend");
         assert_eq!(schemas[1].data_type, FeatureDataType::Float64);
-        assert!(schemas[1].nullable);
+        assert!(schemas[1].is_nullable);
 
         assert_eq!(schemas[2].name.as_str(), "active");
         assert_eq!(schemas[2].data_type, FeatureDataType::Boolean);
 
-        assert_eq!(schemas[3].name.as_str(), "metadata");
-        assert_eq!(schemas[3].data_type, FeatureDataType::Json);
+        assert_eq!(schemas[3].name.as_str(), "embedding");
+        assert_eq!(schemas[3].data_type, FeatureDataType::FloatArray);
     }
 
     #[test]
@@ -1123,7 +1230,10 @@ pub mod tests {
 
     #[test]
     fn test_parse_extractor_spec_and_event() {
-        let spec = parse_extractor_spec("total_spend:amount:sum").unwrap();
+        let window = WindowType::Tumbling {
+            duration_millis: 60_000,
+        };
+        let spec = parse_extractor_spec("total_spend:amount:sum", window).unwrap();
         assert_eq!(spec.feature_name.as_str(), "total_spend");
         assert_eq!(spec.source_field, "amount");
         assert_eq!(spec.aggregation, AggregationFunction::Sum);
@@ -1131,7 +1241,7 @@ pub mod tests {
         let ev = parse_stream_event("user_1:amount:25.5:1000").unwrap();
         assert_eq!(ev.entity_id.as_str(), "user_1");
         assert_eq!(ev.timestamp_millis, 1000);
-        assert_eq!(ev.fields.get("amount"), Some(&25.5));
+        assert_eq!(ev.fields.get("amount"), Some(&FeatureValue::Float64(25.5)));
     }
 
     #[test]

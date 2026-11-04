@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::Result;
 use crate::feature_store::types::{
-    AggregationFunction, EntityId, ExtractorSpec, FeatureName, FeatureRecord, FeatureStreamPipeline,
-    FeatureValue, FeatureViewId, PipelineConfig, StreamEvent, StreamingAccumulator, WindowType,
+    AggregationFunction, EntityId, ExtractorSpec, FeatureName, FeatureRecord,
+    FeatureStreamPipeline, FeatureValue, FeatureViewId, PipelineConfig, StreamEvent,
+    StreamingAccumulator, WindowType,
 };
 
 /// Internal key identifying an active window instance for an entity and feature.
@@ -166,7 +167,11 @@ impl StreamingPipeline {
         for key in closed_keys {
             if let Some(state) = self.active_windows.remove(&key) {
                 // Find matching extractor to get aggregation func
-                if let Some(ext) = self.extractors.iter().find(|e| e.feature_name == key.feature_name) {
+                if let Some(ext) = self
+                    .extractors
+                    .iter()
+                    .find(|e| e.feature_name == key.feature_name)
+                {
                     let val = state.compute(ext.aggregation);
                     grouped
                         .entry((key.entity_id, key.window_end))

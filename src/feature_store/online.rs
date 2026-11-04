@@ -95,9 +95,9 @@ impl OnlineStore {
 
 impl OnlineFeatureStore for OnlineStore {
     fn put_features(&self, record: &FeatureRecord) -> Result<()> {
-        let view = self
-            .get_view(&record.view_id)?
-            .ok_or_else(|| FlashStoreError::FeatureStore(format!("Unknown view '{}'", record.view_id)))?;
+        let view = self.get_view(&record.view_id)?.ok_or_else(|| {
+            FlashStoreError::FeatureStore(format!("Unknown view '{}'", record.view_id))
+        })?;
 
         view.validate_record(record)?;
 
@@ -108,9 +108,9 @@ impl OnlineFeatureStore for OnlineStore {
 
     fn get_features(&self, request: &OnlineFeatureRequest) -> Result<OnlineFeatureResponse> {
         let start = Instant::now();
-        let view = self
-            .get_view(&request.view_id)?
-            .ok_or_else(|| FlashStoreError::FeatureStore(format!("Unknown view '{}'", request.view_id)))?;
+        let view = self.get_view(&request.view_id)?.ok_or_else(|| {
+            FlashStoreError::FeatureStore(format!("Unknown view '{}'", request.view_id))
+        })?;
 
         let filter_set: Option<HashSet<&FeatureName>> = if request.feature_names.is_empty() {
             None

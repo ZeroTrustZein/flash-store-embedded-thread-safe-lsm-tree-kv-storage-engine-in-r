@@ -122,8 +122,7 @@ impl FeatureStoreAdapter {
         let bytes = record.to_bytes()?;
         batch.put(key, bytes);
 
-        let entity_key =
-            Self::entity_index_key(record.view_id.as_str(), record.entity_id.as_str());
+        let entity_key = Self::entity_index_key(record.view_id.as_str(), record.entity_id.as_str());
         batch.put(entity_key, vec![1]);
 
         self.store.write_batch(batch)
@@ -140,8 +139,7 @@ impl FeatureStoreAdapter {
             let bytes = rec.to_bytes()?;
             batch.put(key, bytes);
 
-            let entity_key =
-                Self::entity_index_key(rec.view_id.as_str(), rec.entity_id.as_str());
+            let entity_key = Self::entity_index_key(rec.view_id.as_str(), rec.entity_id.as_str());
             batch.put(entity_key, vec![1]);
         }
         self.store.write_batch(batch)
@@ -168,8 +166,7 @@ impl FeatureStoreAdapter {
         let key = Self::online_key(view_id.as_str(), entity_id.as_str());
         batch.delete(key);
 
-        let entity_key =
-            Self::entity_index_key(view_id.as_str(), entity_id.as_str());
+        let entity_key = Self::entity_index_key(view_id.as_str(), entity_id.as_str());
         batch.delete(entity_key);
 
         self.store.write_batch(batch)
@@ -207,7 +204,9 @@ impl FeatureStoreAdapter {
                 break;
             }
             if let Ok(str_key) = std::str::from_utf8(&k) {
-                if let Some(id_part) = str_key.strip_prefix(&format!("fs:entity:{}:", view_id.as_str())) {
+                if let Some(id_part) =
+                    str_key.strip_prefix(&format!("fs:entity:{}:", view_id.as_str()))
+                {
                     entities.insert(EntityId::new(id_part));
                 }
             }
@@ -260,5 +259,29 @@ impl FeatureStoreAdapter {
         } else {
             Ok(None)
         }
+    }
+
+    /// Lists all saved snapshots.
+    pub fn list_snapshots(&self) -> Result<Vec<FeatureStoreSnapshot>> {
+        let prefix = PREFIX_FS_SNAPSHOT;
+        let entries = self
+            .store
+            .scan(Some(bytes::Bytes::copy_from_slice(prefix)), None)?;
+        let mut snapshots = Vec::new();
+        for (k, v) in entries {
+            if !k.starts_with(prefix) {
+                break;
+            }
+            if let Ok(snap) = bincode::deserialize::<FeatureStoreSnapshot>(&v) {
+                snapshots.push(snap);
+            }
+        }
+        Ok(snapshots)
+    }
+
+    /// Deletes a saved snapshot by name.
+    pub fn delete_snapshot(&self, name: &str) -> Result<()> {
+        let key = Self::snapshot_key(name);
+        self.store.delete(key)
     }
 }

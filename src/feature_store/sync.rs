@@ -87,10 +87,9 @@ impl FeatureSyncCoordinator {
         end_time_millis: Option<i64>,
     ) -> Result<SyncReport> {
         let start_instant = Instant::now();
-        let view_def = self
-            .online
-            .get_view(view_id)?
-            .ok_or_else(|| FlashStoreError::FeatureStore(format!("View '{}' not registered", view_id)))?;
+        let view_def = self.online.get_view(view_id)?.ok_or_else(|| {
+            FlashStoreError::FeatureStore(format!("View '{}' not registered", view_id))
+        })?;
 
         let col_lock = self.columnar.read();
         let feature_names: Vec<FeatureName> =
@@ -161,7 +160,10 @@ impl FeatureSyncCoordinator {
             view_id: view_id.clone(),
             rows_synced: synced_count,
             duration_ms,
-            status: format!("Successfully backfilled {} records into online store", synced_count),
+            status: format!(
+                "Successfully backfilled {} records into online store",
+                synced_count
+            ),
         })
     }
 
@@ -230,7 +232,10 @@ impl FeatureSyncCoordinator {
             view_id: view_id.clone(),
             rows_synced: row_count,
             duration_ms,
-            status: format!("Successfully materialized {} online records to columnar storage", row_count),
+            status: format!(
+                "Successfully materialized {} online records to columnar storage",
+                row_count
+            ),
         })
     }
 

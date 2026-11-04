@@ -18,9 +18,7 @@ use crate::feature_store::columnar::ColumnarStore;
 use crate::feature_store::events::{
     FeatureEvent, FeatureEventBroadcaster, FeatureEventHandler, MetricsEventHandler,
 };
-use crate::feature_store::metrics::{
-    DriftDetector, FeatureMetricsSnapshot, FeatureMetricsTracker,
-};
+use crate::feature_store::metrics::{DriftDetector, FeatureMetricsSnapshot, FeatureMetricsTracker};
 use crate::feature_store::online::OnlineStore;
 use crate::feature_store::pipeline::StreamingPipeline;
 use crate::feature_store::store::{FeatureStoreAdapter, FeatureStoreSnapshot};
@@ -65,7 +63,9 @@ impl FeatureStoreEngine {
 
         let adapter = Arc::new(FeatureStoreAdapter::new(db_arc));
         let online = OnlineStore::new(db);
-        let columnar = Arc::new(parking_lot::RwLock::new(ColumnarStore::open(&columnar_dir)?));
+        let columnar = Arc::new(parking_lot::RwLock::new(ColumnarStore::open(
+            &columnar_dir,
+        )?));
 
         let metrics = Arc::new(FeatureMetricsTracker::new());
         let events = Arc::new(FeatureEventBroadcaster::new());

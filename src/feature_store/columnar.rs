@@ -73,7 +73,9 @@ impl ColumnarStore {
             }
             if min_val.is_none() {
                 min_val = Some(v.clone());
-            } else if let (Some(m), Some(curr)) = (min_val.as_ref().and_then(|x| x.to_f64()), v.to_f64()) {
+            } else if let (Some(m), Some(curr)) =
+                (min_val.as_ref().and_then(|x| x.to_f64()), v.to_f64())
+            {
                 if curr < m {
                     min_val = Some(v.clone());
                 }
@@ -81,7 +83,9 @@ impl ColumnarStore {
 
             if max_val.is_none() {
                 max_val = Some(v.clone());
-            } else if let (Some(m), Some(curr)) = (max_val.as_ref().and_then(|x| x.to_f64()), v.to_f64()) {
+            } else if let (Some(m), Some(curr)) =
+                (max_val.as_ref().and_then(|x| x.to_f64()), v.to_f64())
+            {
                 if curr > m {
                     max_val = Some(v.clone());
                 }
@@ -149,7 +153,11 @@ impl ColumnarStore {
     }
 
     /// Appends a `RowGroup` to the parquet partition file on disk.
-    pub fn append_row_group(&mut self, view_id: &FeatureViewId, row_group: RowGroup) -> Result<RowGroupMetadata> {
+    pub fn append_row_group(
+        &mut self,
+        view_id: &FeatureViewId,
+        row_group: RowGroup,
+    ) -> Result<RowGroupMetadata> {
         let path = self.partition_path(view_id);
         let exists = path.exists();
 
@@ -165,7 +173,12 @@ impl ColumnarStore {
             let cols = row_group
                 .columns
                 .iter()
-                .map(|c| ColumnDescriptor::optional(c.metadata.column_name.clone(), c.metadata.physical_type))
+                .map(|c| {
+                    ColumnDescriptor::optional(
+                        c.metadata.column_name.clone(),
+                        c.metadata.physical_type,
+                    )
+                })
                 .collect();
             ParquetSchema::new(view_id.as_str(), cols)
         });
@@ -223,14 +236,18 @@ impl ColumnarStore {
         let mut magic_header = [0u8; 4];
         file.read_exact(&mut magic_header)?;
         if magic_header != PARQUET_MAGIC {
-            return Err(FlashStoreError::Corruption("Invalid Parquet magic header".into()));
+            return Err(FlashStoreError::Corruption(
+                "Invalid Parquet magic header".into(),
+            ));
         }
 
         file.seek(SeekFrom::End(-4))?;
         let mut magic_footer = [0u8; 4];
         file.read_exact(&mut magic_footer)?;
         if magic_footer != PARQUET_MAGIC {
-            return Err(FlashStoreError::Corruption("Invalid Parquet magic footer".into()));
+            return Err(FlashStoreError::Corruption(
+                "Invalid Parquet magic footer".into(),
+            ));
         }
 
         file.seek(SeekFrom::End(-8))?;
@@ -239,7 +256,9 @@ impl ColumnarStore {
         let footer_len = u32::from_le_bytes(len_buf) as u64;
 
         if footer_len + 12 > file_len {
-            return Err(FlashStoreError::Corruption("Corrupt Parquet footer length".into()));
+            return Err(FlashStoreError::Corruption(
+                "Corrupt Parquet footer length".into(),
+            ));
         }
 
         let footer_offset = file_len - 8 - footer_len;

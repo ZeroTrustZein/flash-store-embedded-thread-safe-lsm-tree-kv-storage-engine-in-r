@@ -243,7 +243,10 @@ fn test_online_and_historical_request_contracts() {
 #[test]
 fn test_online_store_crud_and_projection() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = OptionsBuilder::new().dir(dir.path()).create_if_missing(true).build();
+    let opts = OptionsBuilder::new()
+        .dir(dir.path())
+        .create_if_missing(true)
+        .build();
     let db = FlashStore::open(opts).unwrap();
     let online = OnlineStore::new(db);
 
@@ -266,7 +269,11 @@ fn test_online_store_crud_and_projection() {
 
     let req = OnlineFeatureRequest::new(
         "user_features",
-        vec![EntityId::new("u1"), EntityId::new("u2"), EntityId::new("u3")],
+        vec![
+            EntityId::new("u1"),
+            EntityId::new("u2"),
+            EntityId::new("u3"),
+        ],
     )
     .with_features(vec![FeatureName::new("score")]);
 
@@ -276,16 +283,24 @@ fn test_online_store_crud_and_projection() {
     assert_eq!(res.missing_keys[0], EntityId::new("u3"));
 
     // Check projection retained only 'score'
-    let u1_rec = res.records.iter().find(|r| r.entity_id.as_str() == "u1").unwrap();
+    let u1_rec = res
+        .records
+        .iter()
+        .find(|r| r.entity_id.as_str() == "u1")
+        .unwrap();
     assert_eq!(u1_rec.get("score"), Some(&FeatureValue::Float64(98.5)));
     assert_eq!(u1_rec.get("age"), None);
 
     // Scan view records
-    let scanned = online.scan_view_records(&FeatureViewId::new("user_features")).unwrap();
+    let scanned = online
+        .scan_view_records(&FeatureViewId::new("user_features"))
+        .unwrap();
     assert_eq!(scanned.len(), 2);
 
     // Delete record
-    online.delete_features(&FeatureViewId::new("user_features"), &EntityId::new("u1")).unwrap();
+    online
+        .delete_features(&FeatureViewId::new("user_features"), &EntityId::new("u1"))
+        .unwrap();
     let res2 = online.get_features(&req).unwrap();
     assert_eq!(res2.records.len(), 1);
 }
@@ -304,13 +319,17 @@ fn test_streaming_pipeline_tumbling_and_watermark() {
             "amount_sum",
             "amount",
             AggregationFunction::Sum,
-            WindowType::Tumbling { duration_millis: 1000 },
+            WindowType::Tumbling {
+                duration_millis: 1000,
+            },
         ))
         .with_extractor(ExtractorSpec::new(
             "amount_count",
             "amount",
             AggregationFunction::Count,
-            WindowType::Tumbling { duration_millis: 1000 },
+            WindowType::Tumbling {
+                duration_millis: 1000,
+            },
         ));
 
     // Send events in window [0, 1000)
@@ -333,7 +352,10 @@ fn test_streaming_pipeline_tumbling_and_watermark() {
     // Flush remaining open windows
     let flushed = pipeline.flush().unwrap();
     assert_eq!(flushed.len(), 1);
-    assert_eq!(flushed[0].get("amount_sum"), Some(&FeatureValue::Float64(100.0)));
+    assert_eq!(
+        flushed[0].get("amount_sum"),
+        Some(&FeatureValue::Float64(100.0))
+    );
 }
 
 #[test]
@@ -376,7 +398,10 @@ fn test_columnar_store_roundtrip_and_historical_query() {
     assert_eq!(resp.total_rows, 1);
     assert_eq!(resp.row_groups.len(), 1);
     let col = resp.row_groups[0].get_column("revenue").unwrap();
-    assert_eq!(col.values.as_ref().unwrap(), &[FeatureValue::Float64(150.0)]);
+    assert_eq!(
+        col.values.as_ref().unwrap(),
+        &[FeatureValue::Float64(150.0)]
+    );
 }
 
 #[test]
@@ -411,7 +436,10 @@ fn test_unified_feature_store_engine_end_to_end() {
     let on_req = OnlineFeatureRequest::new("customer_360", vec![EntityId::new("c-100")]);
     let on_res = engine.get_online(&on_req).unwrap();
     assert_eq!(on_res.records.len(), 1);
-    assert_eq!(on_res.records[0].get("ltv"), Some(&FeatureValue::Float64(1250.50)));
+    assert_eq!(
+        on_res.records[0].get("ltv"),
+        Some(&FeatureValue::Float64(1250.50))
+    );
 
     // Offline historical query verification
     let hist_req = HistoricalFeatureRequest {
@@ -429,7 +457,10 @@ fn test_unified_feature_store_engine_end_to_end() {
 #[test]
 fn test_feature_store_adapter_persistence_and_snapshots() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = OptionsBuilder::new().dir(dir.path()).create_if_missing(true).build();
+    let opts = OptionsBuilder::new()
+        .dir(dir.path())
+        .create_if_missing(true)
+        .build();
     let db = std::sync::Arc::new(FlashStore::open(opts).unwrap());
     let adapter = FeatureStoreAdapter::new(db);
 
@@ -444,11 +475,18 @@ fn test_feature_store_adapter_persistence_and_snapshots() {
 
     let rec1 = FeatureRecord::new("user_metrics", "u-101", 1000).with_feature("score", 95.0f64);
     let rec2 = FeatureRecord::new("user_metrics", "u-102", 1000).with_feature("score", 82.5f64);
-    adapter.put_records_batch(&[rec1.clone(), rec2.clone()]).unwrap();
+    adapter
+        .put_records_batch(&[rec1.clone(), rec2.clone()])
+        .unwrap();
 
-    let retrieved = adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap();
+    let retrieved = adapter
+        .get_record(&view.id, &EntityId::new("u-101"))
+        .unwrap();
     assert!(retrieved.is_some());
-    assert_eq!(retrieved.unwrap().get("score"), Some(&FeatureValue::Float64(95.0)));
+    assert_eq!(
+        retrieved.unwrap().get("score"),
+        Some(&FeatureValue::Float64(95.0))
+    );
 
     let entities = adapter.entity_keys_for_view(&view.id).unwrap();
     assert_eq!(entities.len(), 2);
@@ -459,14 +497,24 @@ fn test_feature_store_adapter_persistence_and_snapshots() {
     assert_eq!(snapshot.views.len(), 1);
 
     // Delete a record
-    adapter.delete_record(&view.id, &EntityId::new("u-101")).unwrap();
-    assert!(adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap().is_none());
+    adapter
+        .delete_record(&view.id, &EntityId::new("u-101"))
+        .unwrap();
+    assert!(adapter
+        .get_record(&view.id, &EntityId::new("u-101"))
+        .unwrap()
+        .is_none());
 
     // Restore snapshot
     adapter.restore_snapshot(&snapshot).unwrap();
-    let restored = adapter.get_record(&view.id, &EntityId::new("u-101")).unwrap();
+    let restored = adapter
+        .get_record(&view.id, &EntityId::new("u-101"))
+        .unwrap();
     assert!(restored.is_some());
-    assert_eq!(restored.unwrap().get("score"), Some(&FeatureValue::Float64(95.0)));
+    assert_eq!(
+        restored.unwrap().get("score"),
+        Some(&FeatureValue::Float64(95.0))
+    );
 }
 
 #[test]
@@ -539,9 +587,11 @@ fn test_feature_events_broadcasting_and_collecting() {
 
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let called_clone = called.clone();
-    broadcaster.add_handler(std::sync::Arc::new(FeatureCallbackEventHandler::new(move |_ev| {
-        called_clone.store(true, std::sync::atomic::Ordering::Relaxed);
-    })));
+    broadcaster.add_handler(std::sync::Arc::new(FeatureCallbackEventHandler::new(
+        move |_ev| {
+            called_clone.store(true, std::sync::atomic::Ordering::Relaxed);
+        },
+    )));
 
     assert_eq!(broadcaster.handler_count(), 2);
 
@@ -612,8 +662,8 @@ fn test_feature_store_engine_subsystems_integration() {
     let collector = std::sync::Arc::new(FeatureCollectingEventHandler::new());
     engine.add_event_handler(collector.clone());
 
-    let rec = FeatureRecord::new(view_id.as_str(), "s-101", 1234)
-        .with_feature("temperature", 24.5f64);
+    let rec =
+        FeatureRecord::new(view_id.as_str(), "s-101", 1234).with_feature("temperature", 24.5f64);
     engine.put_online(&rec).unwrap();
 
     let req = OnlineFeatureRequest::new(view_id.as_str(), vec![EntityId::new("s-101")]);
@@ -632,5 +682,3 @@ fn test_feature_store_engine_subsystems_integration() {
     // Restore on engine
     assert!(engine.restore_snapshot(&snap).is_ok());
 }
-
-

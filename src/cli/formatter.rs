@@ -1276,7 +1276,9 @@ pub fn format_feature_views(views: &[FeatureViewDefinition], format: OutputForma
                     v.id,
                     v.entity_key,
                     v.features.len(),
-                    v.ttl_seconds.map(|t| t.to_string()).unwrap_or_else(|| "none".into()),
+                    v.ttl_seconds
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "none".into()),
                     v.description.as_deref().unwrap_or("")
                 );
             }
@@ -1317,14 +1319,14 @@ pub fn format_feature_view_detail(view: &FeatureViewDefinition, format: OutputFo
             );
         }
         OutputFormat::Tsv => {
-            println!("view_id\tfeature_name\tdata_type\tnullable\tdescription");
+            println!("view_id\tfeature_name\tdata_type\tis_nullable\tdescription");
             for f in &view.features {
                 println!(
                     "{}\t{}\t{:?}\t{}\t{}",
                     view.id,
                     f.name,
                     f.data_type,
-                    f.nullable,
+                    f.is_nullable,
                     f.description.as_deref().unwrap_or("")
                 );
             }
@@ -1346,13 +1348,16 @@ pub fn format_feature_view_detail(view: &FeatureViewDefinition, format: OutputFo
             }
             println!("Features ({}):", view.features.len());
             for f in &view.features {
-                let nullable_tag = if f.nullable { " (nullable)" } else { "" };
+                let nullable_tag = if f.is_nullable { " (nullable)" } else { "" };
                 let desc = f
                     .description
                     .as_ref()
                     .map(|d| format!(" - {}", d))
                     .unwrap_or_default();
-                println!("  * {:<20} [{:?}]{}{}", f.name, f.data_type, nullable_tag, desc);
+                println!(
+                    "  * {:<20} [{:?}]{}{}",
+                    f.name, f.data_type, nullable_tag, desc
+                );
             }
         }
     }
@@ -1415,7 +1420,12 @@ pub fn format_historical_feature_response(res: &HistoricalFeatureResponse, forma
         }
         OutputFormat::Tsv => {
             println!("view_id\ttotal_rows\trow_groups");
-            println!("{}\t{}\t{}", res.view_id, res.total_rows, res.row_groups.len());
+            println!(
+                "{}\t{}\t{}",
+                res.view_id,
+                res.total_rows,
+                res.row_groups.len()
+            );
         }
         OutputFormat::Text => {
             println!("=== Historical Feature Retrieval: {} ===", res.view_id);
@@ -1425,9 +1435,9 @@ pub fn format_historical_feature_response(res: &HistoricalFeatureResponse, forma
                 println!(
                     "  RowGroup #{}: {} rows, {} columns, {} bytes",
                     i + 1,
-                    rg.num_rows,
+                    rg.metadata.num_rows,
                     rg.columns.len(),
-                    rg.total_byte_size
+                    rg.metadata.total_byte_size
                 );
             }
         }
@@ -1525,17 +1535,29 @@ pub fn format_feature_consistency_report(report: &ConsistencyReport, format: Out
             println!("=== Feature Parity & Consistency: {} ===", report.view_id);
             println!(
                 "Consistent:          {}",
-                if report.is_consistent { "YES (100% parity)" } else { "NO (drift/mismatch)" }
+                if report.is_consistent {
+                    "YES (100% parity)"
+                } else {
+                    "NO (drift/mismatch)"
+                }
             );
             println!("Online Entities:     {}", report.online_count);
             println!("Offline Entities:    {}", report.offline_count);
             println!("Matching Entities:   {}", report.matching_count);
             if !report.missing_in_offline.is_empty() {
-                let ids: Vec<&str> = report.missing_in_offline.iter().map(|e| e.as_str()).collect();
+                let ids: Vec<&str> = report
+                    .missing_in_offline
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect();
                 println!("Missing in Offline:  {}", ids.join(", "));
             }
             if !report.missing_in_online.is_empty() {
-                let ids: Vec<&str> = report.missing_in_online.iter().map(|e| e.as_str()).collect();
+                let ids: Vec<&str> = report
+                    .missing_in_online
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect();
                 println!("Missing in Online:   {}", ids.join(", "));
             }
         }
@@ -1583,25 +1605,22 @@ pub fn format_feature_metrics(metrics: &FeatureMetricsSnapshot, format: OutputFo
             println!("Window Emits:        {}", metrics.window_emits);
             println!("Drift Alerts:        {}", metrics.drift_alerts);
             println!(
-                "Read Latency:        avg: {:.3}ms, p50: {:.3}ms, p95: {:.3}ms, p99: {:.3}ms",
+                "Read Latency:        avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
                 metrics.read_latency.avg_ms,
-                metrics.read_latency.p50_ms,
-                metrics.read_latency.p95_ms,
-                metrics.read_latency.p99_ms
+                metrics.read_latency.min_ms,
+                metrics.read_latency.max_ms
             );
             println!(
-                "Write Latency:       avg: {:.3}ms, p50: {:.3}ms, p95: {:.3}ms, p99: {:.3}ms",
+                "Write Latency:       avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
                 metrics.write_latency.avg_ms,
-                metrics.write_latency.p50_ms,
-                metrics.write_latency.p95_ms,
-                metrics.write_latency.p99_ms
+                metrics.write_latency.min_ms,
+                metrics.write_latency.max_ms
             );
             println!(
-                "Batch Latency:       avg: {:.3}ms, p50: {:.3}ms, p95: {:.3}ms, p99: {:.3}ms",
+                "Batch Latency:       avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
                 metrics.batch_latency.avg_ms,
-                metrics.batch_latency.p50_ms,
-                metrics.batch_latency.p95_ms,
-                metrics.batch_latency.p99_ms
+                metrics.batch_latency.min_ms,
+                metrics.batch_latency.max_ms
             );
         }
     }
@@ -1629,7 +1648,11 @@ pub fn format_drift_report(report: &DriftReport, format: OutputFormat) {
             println!("Detection Threshold: z-score > {:.2}", report.threshold);
             println!(
                 "Drift Detected:      {}",
-                if report.is_drift_detected() { "YES (STATISTICAL SHIFT)" } else { "NO (STABLE)" }
+                if report.is_drift_detected() {
+                    "YES (STATISTICAL SHIFT)"
+                } else {
+                    "NO (STABLE)"
+                }
             );
             if !report.drift_scores.is_empty() {
                 println!("Feature Z-Scores:");
@@ -1997,13 +2020,18 @@ mod tests {
             ConsistencyReport, DriftReport, EntityId, FeatureDataType, FeatureMetricsSnapshot,
             FeatureName, FeatureRecord, FeatureSchema, FeatureStoreSnapshot, FeatureValue,
             FeatureViewDefinition, FeatureViewId, HistoricalFeatureResponse, LatencySummary,
-            OnlineFeatureResponse, RowGroup, SyncReport,
+            OnlineFeatureResponse, SyncReport,
         };
         use std::collections::HashMap;
 
         let mut view = FeatureViewDefinition::new("user_features", "user_id");
-        view.features.push(FeatureSchema::new("clicks", FeatureDataType::Int64));
-        view.features.push(FeatureSchema::new("spend", FeatureDataType::Float64).nullable(true));
+        view.features
+            .push(FeatureSchema::new("clicks", FeatureDataType::Int64));
+        view.features.push(
+            FeatureSchema::builder("spend", FeatureDataType::Float64)
+                .nullable(true)
+                .build(),
+        );
         view.ttl_seconds = Some(3600);
         view.description = Some("User level aggregated behavioral features".into());
 
@@ -2016,7 +2044,7 @@ mod tests {
         format_feature_view_detail(&view, OutputFormat::Tsv);
         format_feature_view_detail(&view, OutputFormat::Text);
 
-        let mut record = FeatureRecord::new("user_features", "usr_1", 1000)
+        let record = FeatureRecord::new("user_features", "usr_1", 1000)
             .with_feature("clicks", FeatureValue::Int64(42))
             .with_feature("spend", FeatureValue::Float64(99.5));
 
@@ -2041,15 +2069,15 @@ mod tests {
 
         let hist_res = HistoricalFeatureResponse {
             view_id: FeatureViewId::new("user_features"),
-            row_groups: vec![RowGroup::new(vec![], 10, 1024)],
-            total_rows: 10,
+            row_groups: vec![],
+            total_rows: 0,
         };
         format_historical_feature_response(&hist_res, OutputFormat::Json);
         format_historical_feature_response(&hist_res, OutputFormat::Tsv);
         format_historical_feature_response(&hist_res, OutputFormat::Text);
 
-        format_feature_records(&[record.clone()], OutputFormat::Json);
-        format_feature_records(&[record.clone()], OutputFormat::Tsv);
+        format_feature_records(std::slice::from_ref(&record), OutputFormat::Json);
+        format_feature_records(std::slice::from_ref(&record), OutputFormat::Tsv);
         format_feature_records(&[record], OutputFormat::Text);
         format_feature_records(&[], OutputFormat::Text);
 
