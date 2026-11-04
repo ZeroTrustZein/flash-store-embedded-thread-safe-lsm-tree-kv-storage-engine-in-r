@@ -7,6 +7,10 @@ use crate::cli::formatter::safe_truncate_str;
 use crate::cli::GlobalOpts;
 use crate::engine::FlashStore;
 use crate::error::{FlashStoreError, Result};
+use crate::feature_store::{
+    EntityId, FeatureBatch, FeatureName, FeatureRecord, FeatureStoreEngine, FeatureViewBuilder,
+    FeatureViewId, HistoricalFeatureRequest, OnlineFeatureRequest,
+};
 use crate::mcp::{
     JsonRpcRequest, McpContent, McpServerConfigBuilder, McpSubsystem, DEFAULT_SERVER_NAME,
     DEFAULT_SERVER_VERSION, MCP_PROTOCOL_VERSION,
@@ -191,6 +195,22 @@ pub fn execute_repl_command(db: &FlashStore, tokens: &[String]) -> Result<Option
             combined.extend_from_slice(args);
             execute_mcp_repl(db, &combined, start_time)
         }
+        "FEATURES" | "FS" => execute_features_repl(db, args, start_time),
+        s if s.starts_with("FEATURES-")
+            || s.starts_with("FEATURES_")
+            || s.starts_with("FS-")
+            || s.starts_with("FS_") =>
+        {
+            let offset = if s.starts_with("FEATURES-") || s.starts_with("FEATURES_") {
+                9
+            } else {
+                3
+            };
+            let sub = &s[offset..];
+            let mut combined = vec![sub.to_string()];
+            combined.extend_from_slice(args);
+            execute_features_repl(db, &combined, start_time)
+        }
         "HELP" | "?" => {
             let help = r#"Available REPL commands:
   PUT <key> <value>            Insert or update key-value pair
@@ -226,6 +246,15 @@ pub fn execute_repl_command(db: &FlashStore, tokens: &[String]) -> Result<Option
   MCP GET-PROMPT <name> [args] Render MCP prompt template
   MCP INFO / STATUS / PING     Inspect MCP server status
   MCP REQ <raw_json_rpc>       Execute raw JSON-RPC 2.0 request
+  FEATURES VIEWS               List registered feature views
+  FEATURES VIEW <id>           Inspect feature view schema
+  FEATURES REGISTER <v> <e>    Register feature view schema
+  FEATURES PUT <v> <ent> <k=v> Ingest feature values for entity
+  FEATURES GET <v> <ent>       Retrieve online features for entity
+  FEATURES HISTORICAL <v> <e>  Query historical columnar features
+  FEATURES SYNC <view> [act]   Sync or verify online-offline parity
+  FEATURES METRICS / STATS     Display feature store telemetry
+  FEATURES SNAPSHOT <act> [n]  Create, restore, or list snapshots
   CLEAR                        Clear terminal screen
   HELP / ?                     Display this help text
   EXIT / QUIT / Q              Exit interactive shell"#;
@@ -991,6 +1020,335 @@ pub fn execute_mcp_repl(
     }
 }
 
+/// Execute Feature Store commands within the REPL.
+pub fn execute_features_repl(
+    db: &FlashStore,
+    args: &[String],
+    start_time: Instant,
+) -> Result<Option<String>> {
+    if args.is_empty() {
+        return Err(FlashStoreError::InvalidArgument(
+            "Usage: FEATURES <VIEWS|VIEW|REGISTER|PUT|GET|HISTORICAL|SYNC|METRICS|SNAPSHOT> ..."
+                .into(),
+        ));
+    }
+
+    let subcmd = args[0].to_uppercase();
+    let sub_args = &args[1..];
+
+    let engine =
+        FeatureStoreEngine::with_db(db.clone(), std::env::temp_dir().join("flash_parquet"))?;
+    if let Ok(views) = engine.adapter().list_views() {
+        for v in views {
+            let _ = engine.online_store().register_view(v);
+        }
+    }
+
+    match subcmd.as_str() {
+        "VIEWS" | "LIST" | "LIST-VIEWS" => {
+            let views = engine.adapter().list_views()?;
+            let mut out = format!("=== Registered Feature Views ({}) ===\n", views.len());
+            if views.is_empty() {
+                out.push_str("(no registered feature views)\n");
+            }
+            for (i, v) in views.iter().enumerate() {
+                out.push_str(&format!(
+                    "{}) [{}] entity_key: '{}', features: {}, ttl: {}\n",
+                    i + 1,
+                    v.id,
+                    v.entity_key,
+                    v.features.len(),
+                    v.ttl_seconds
+                        .map(|t| format!("{}s", t))
+                        .unwrap_or_else(|| "none".into())
+                ));
+            }
+            out.push_str(&format!("({:?})", start_time.elapsed()));
+            Ok(Some(out))
+        }
+        "VIEW" | "GET-VIEW" | "DESCRIBE" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument("Usage: FEATURES VIEW <view_id>".into())
+            })?;
+            let vid = FeatureViewId::new(view_id);
+            let view = engine
+                .adapter()
+                .load_view(&vid)?
+                .or(engine.online_store().get_view(&vid)?)
+                .ok_or_else(|| {
+                    FlashStoreError::FeatureStore(format!("Feature view '{}' not found", view_id))
+                })?;
+
+            let mut out = format!("=== Feature View: {} ===\n", view.id);
+            out.push_str(&format!("Entity Key: {}\n", view.entity_key));
+            out.push_str(&format!(
+                "TTL: {}\n",
+                view.ttl_seconds
+                    .map(|t| format!("{} seconds", t))
+                    .unwrap_or_else(|| "none".into())
+            ));
+            out.push_str(&format!("Features ({}):\n", view.features.len()));
+            for f in &view.features {
+                out.push_str(&format!("  * {:<20} [{:?}]\n", f.name, f.data_type));
+            }
+            out.push_str(&format!("({:?})", start_time.elapsed()));
+            Ok(Some(out))
+        }
+        "REGISTER" | "CREATE" | "REGISTER-VIEW" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES REGISTER <view_id> <entity_key> [feature:type]...".into(),
+                )
+            })?;
+            let entity_key = sub_args.get(1).map(|s| s.as_str()).unwrap_or("entity_id");
+            let feature_specs: Vec<String> = sub_args.iter().skip(2).cloned().collect();
+
+            let mut builder = FeatureViewBuilder::new(view_id.as_str(), entity_key);
+            for schema in crate::cli::features::parse_feature_schemas(&feature_specs)? {
+                builder = builder.feature(schema);
+            }
+            let view = builder.build();
+            engine.register_view(view.clone(), None)?;
+
+            let out = format!(
+                "Registered feature view '{}' with {} features (entity_key: '{}').\n({:?})",
+                view.id,
+                view.features.len(),
+                view.entity_key,
+                start_time.elapsed()
+            );
+            Ok(Some(out))
+        }
+        "PUT" | "INGEST" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES PUT <view_id> <entity_id> <key=value>...".into(),
+                )
+            })?;
+            let entity_id = sub_args.get(1).ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES PUT <view_id> <entity_id> <key=value>...".into(),
+                )
+            })?;
+            let kv_pairs: Vec<String> = sub_args.iter().skip(2).cloned().collect();
+            let mut values = std::collections::HashMap::new();
+            for p in &kv_pairs {
+                for pair in p.split(',') {
+                    let trimmed = pair.trim();
+                    if !trimmed.is_empty() {
+                        if let Some((k, v)) = trimmed.split_once('=') {
+                            values.insert(
+                                FeatureName::new(k.trim()),
+                                crate::cli::features::parse_feature_value(v.trim(), None),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let ts = crate::cli::features::now_epoch_millis();
+            let mut record =
+                FeatureRecord::new(view_id.as_str(), EntityId::new(entity_id), ts);
+            for (k, v) in &values {
+                record = record.with_feature(k.clone(), v.clone());
+            }
+
+            let mut batch = FeatureBatch::new(Some(FeatureViewId::new(view_id.as_str())));
+            batch.push(record);
+            engine.ingest_batch(&batch)?;
+
+            Ok(Some(format!(
+                "Ingested {} feature(s) for entity '{}' into view '{}'.\n({:?})",
+                values.len(),
+                entity_id,
+                view_id,
+                start_time.elapsed()
+            )))
+        }
+        "GET" | "ONLINE" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES GET <view_id> <entity_id> [feature1,feature2]".into(),
+                )
+            })?;
+            let entity_id = sub_args.get(1).ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES GET <view_id> <entity_id> [feature1,feature2]".into(),
+                )
+            })?;
+
+            let mut req = OnlineFeatureRequest::new(
+                FeatureViewId::new(view_id.as_str()),
+                vec![EntityId::new(entity_id)],
+            );
+            if let Some(fnames) = sub_args.get(2) {
+                let features: Vec<FeatureName> = fnames
+                    .split(',')
+                    .map(|s| FeatureName::new(s.trim()))
+                    .collect();
+                req = req.with_features(features);
+            }
+
+            let resp = engine.get_online(&req)?;
+            let mut out = format!(
+                "=== Online Features: view='{}' entity='{}' (latency: {}µs) ===\n",
+                view_id, entity_id, resp.latency_micros
+            );
+            if resp.records.is_empty() {
+                out.push_str("(no feature values found for entity)\n");
+            }
+            for rec in &resp.records {
+                for (k, v) in &rec.values {
+                    out.push_str(&format!("  {:<20} = {}\n", k, v));
+                }
+            }
+            out.push_str(&format!("({:?})", start_time.elapsed()));
+            Ok(Some(out))
+        }
+        "HISTORICAL" | "HIST" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES HISTORICAL <view_id> <entity_id>".into(),
+                )
+            })?;
+            let entity_id = sub_args.get(1).ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES HISTORICAL <view_id> <entity_id>".into(),
+                )
+            })?;
+
+            let req = HistoricalFeatureRequest {
+                view_id: FeatureViewId::new(view_id.as_str()),
+                entity_keys: vec![EntityId::new(entity_id)],
+                feature_names: Vec::new(),
+                start_time_millis: 0,
+                end_time_millis: i64::MAX,
+                as_of_timestamps: None,
+            };
+
+            let resp = engine.query_historical(&req)?;
+            Ok(Some(format!(
+                "=== Historical Features: view='{}' entity='{}' ===\nTotal Rows: {}\nRow Groups: {}\n({:?})",
+                view_id,
+                entity_id,
+                resp.total_rows,
+                resp.row_groups.len(),
+                start_time.elapsed()
+            )))
+        }
+        "SYNC" => {
+            let view_id = sub_args.first().ok_or_else(|| {
+                FlashStoreError::InvalidArgument(
+                    "Usage: FEATURES SYNC <view_id> [online-to-offline|offline-to-online|verify]"
+                        .into(),
+                )
+            })?;
+            let action = sub_args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "verify".into());
+            let vid = FeatureViewId::new(view_id.as_str());
+
+            let out = match action.as_str() {
+                "online-to-offline" | "materialize" => {
+                    let rep = engine.sync_online_to_offline(&vid)?;
+                    format!(
+                        "=== Sync {} ===\nRows Synced: {}\nDuration: {}ms\nStatus: {}",
+                        vid, rep.rows_synced, rep.duration_ms, rep.status
+                    )
+                }
+                "offline-to-online" | "backfill" => {
+                    let rep = engine.sync_offline_to_online(&vid)?;
+                    format!(
+                        "=== Sync {} ===\nRows Synced: {}\nDuration: {}ms\nStatus: {}",
+                        vid, rep.rows_synced, rep.duration_ms, rep.status
+                    )
+                }
+                _ => {
+                    let rep = engine.verify_consistency(&vid)?;
+                    format!(
+                        "=== Consistency {} ===\nConsistent: {}\nOnline: {}\nOffline: {}\nMatching: {}",
+                        vid,
+                        rep.is_consistent,
+                        rep.online_count,
+                        rep.offline_count,
+                        rep.matching_count
+                    )
+                }
+            };
+            Ok(Some(format!("{}\n({:?})", out, start_time.elapsed())))
+        }
+        "METRICS" | "STATS" => {
+            let m = engine.metrics();
+            Ok(Some(format!(
+                "=== Feature Store Telemetry ===\nUptime: {}s\nOnline Reads: {}\nOnline Writes: {}\nRecords Ingested: {}\nBatches Ingested: {}\nCache Hits/Misses: {}/{}\nWindow Emits: {}\nDrift Alerts: {}\nRead Latency avg: {:.3}ms\nWrite Latency avg: {:.3}ms\n({:?})",
+                m.uptime_seconds,
+                m.online_reads,
+                m.online_writes,
+                m.records_ingested,
+                m.batches_ingested,
+                m.cache_hits,
+                m.cache_misses,
+                m.window_emits,
+                m.drift_alerts,
+                m.read_latency.avg_ms,
+                m.write_latency.avg_ms,
+                start_time.elapsed()
+            )))
+        }
+        "SNAPSHOT" | "SNAP" => {
+            let action = sub_args.first().map(|s| s.to_lowercase()).unwrap_or_else(|| "list".into());
+            match action.as_str() {
+                "create" => {
+                    let name = sub_args
+                        .get(1)
+                        .cloned()
+                        .unwrap_or_else(|| "repl_snapshot".into());
+                    let snap = engine.create_snapshot(&name)?;
+                    Ok(Some(format!(
+                        "Created snapshot '{}' ({} views, {} records).\n({:?})",
+                        snap.name,
+                        snap.views.len(),
+                        snap.records.len(),
+                        start_time.elapsed()
+                    )))
+                }
+                "restore" => {
+                    let name = sub_args.get(1).ok_or_else(|| {
+                        FlashStoreError::InvalidArgument(
+                            "Usage: FEATURES SNAPSHOT RESTORE <name>".into(),
+                        )
+                    })?;
+                    let snap = engine.adapter().load_snapshot(name)?.ok_or_else(|| {
+                        FlashStoreError::FeatureStore(format!("Snapshot '{}' not found", name))
+                    })?;
+                    engine.restore_snapshot(&snap)?;
+                    Ok(Some(format!(
+                        "Restored snapshot '{}'.\n({:?})",
+                        name,
+                        start_time.elapsed()
+                    )))
+                }
+                _ => {
+                    let snaps = engine.adapter().list_snapshots()?;
+                    let mut out = format!("=== Feature Store Snapshots ({}) ===\n", snaps.len());
+                    for s in &snaps {
+                        out.push_str(&format!(
+                            "  * {} ({} views, {} records)\n",
+                            s.name,
+                            s.views.len(),
+                            s.records.len()
+                        ));
+                    }
+                    out.push_str(&format!("({:?})", start_time.elapsed()));
+                    Ok(Some(out))
+                }
+            }
+        }
+        _ => Err(FlashStoreError::InvalidArgument(format!(
+            "Unknown FEATURES command: '{}'. Valid commands: VIEWS, VIEW, REGISTER, PUT, GET, HISTORICAL, SYNC, METRICS, SNAPSHOT",
+            subcmd
+        ))),
+    }
+}
+
 /// Run interactive REPL loop using stdin and stdout.
 pub fn run_repl(db: FlashStore, opts: &GlobalOpts) -> Result<()> {
     let stdin = io::stdin();
@@ -1254,6 +1612,82 @@ mod tests {
             ],
         )?;
         assert!(mcp_req.unwrap().contains("result"));
+
+        // Feature Store REPL commands
+        let fs_reg = execute_repl_command(
+            &db,
+            &[
+                "FEATURES".into(),
+                "REGISTER".into(),
+                "user_metrics".into(),
+                "user_id".into(),
+                "clicks:int64".into(),
+                "spend:float64".into(),
+            ],
+        )?;
+        assert!(fs_reg.unwrap().contains("user_metrics"));
+
+        let fs_views = execute_repl_command(&db, &["FEATURES".into(), "VIEWS".into()])?;
+        assert!(fs_views.unwrap().contains("user_metrics"));
+
+        let fs_view = execute_repl_command(
+            &db,
+            &["FEATURES".into(), "VIEW".into(), "user_metrics".into()],
+        )?;
+        assert!(fs_view.unwrap().contains("clicks"));
+
+        let fs_put = execute_repl_command(
+            &db,
+            &[
+                "FEATURES".into(),
+                "PUT".into(),
+                "user_metrics".into(),
+                "usr_10".into(),
+                "clicks=42".into(),
+                "spend=19.99".into(),
+            ],
+        )?;
+        assert!(fs_put.unwrap().contains("Ingested"));
+
+        let fs_get = execute_repl_command(
+            &db,
+            &[
+                "FEATURES".into(),
+                "GET".into(),
+                "user_metrics".into(),
+                "usr_10".into(),
+            ],
+        )?;
+        assert!(fs_get.unwrap().contains("clicks"));
+
+        let fs_sync = execute_repl_command(
+            &db,
+            &[
+                "FEATURES".into(),
+                "SYNC".into(),
+                "user_metrics".into(),
+                "verify".into(),
+            ],
+        )?;
+        assert!(fs_sync.unwrap().contains("Consistency"));
+
+        let fs_metrics = execute_repl_command(&db, &["FEATURES".into(), "METRICS".into()])?;
+        assert!(fs_metrics.unwrap().contains("Feature Store Telemetry"));
+
+        let fs_snap = execute_repl_command(
+            &db,
+            &[
+                "FEATURES".into(),
+                "SNAPSHOT".into(),
+                "CREATE".into(),
+                "snap_repl_1".into(),
+            ],
+        )?;
+        assert!(fs_snap.unwrap().contains("Created snapshot"));
+
+        let fs_snaps =
+            execute_repl_command(&db, &["FEATURES".into(), "SNAPSHOT".into(), "LIST".into()])?;
+        assert!(fs_snaps.unwrap().contains("snap_repl_1"));
 
         Ok(())
     }

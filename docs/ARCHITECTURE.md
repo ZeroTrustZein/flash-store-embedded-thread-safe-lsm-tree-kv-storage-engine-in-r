@@ -20,6 +20,24 @@
                                     |
                                     v
 +========================================================================+
+|             LAYER 5: REAL-TIME & COLUMNAR FEATURE STORE                |
+|                                                                        |
+|  +--------------------+  +--------------------+  +------------------+  |
+|  |  Online Feature    |  |  Offline Columnar  |  | Streaming Window |  |
+|  |  Store (LSM P99)   |  |  Store (Parquet)   |  | Pipeline Engine  |  |
+|  +---------+----------+  +---------+----------+  +--------+---------+  |
+|            |                       |                      |            |
+|            +-----------------------+----------------------+            |
+|                                    |                                   |
+|                      +-------------v--------------+                    |
+|                      |  Sync & Drift Coordinator  |                    |
+|                      |  (Parity, Welford, Repair) |                    |
+|                      +-------------+--------------+                    |
++====================================|===================================+
+                                     |
+       +-----------------------------+-----------------------------+
+       v                             v                             v
++========================================================================+
 |             LAYER 4: MODEL CONTEXT PROTOCOL (MCP) SUBSYSTEM            |
 |                                                                        |
 |  +--------------------+  +--------------------+  +------------------+  |
@@ -348,8 +366,62 @@ For deep technical specifications, protocol framing, and client configuration gu
 
 ---
 
-## 9. Subsystem Technical Guides
+---
 
+## 9. Real-Time & Columnar Feature Store Subsystem (Layer 5)
+
+Layer 5 provides an enterprise-grade ML feature store resolving train-serve skew by unifying low-latency online inference serving with offline historical columnar data generation.
+
+```
++========================================================================+
+|             LAYER 5: REAL-TIME & COLUMNAR FEATURE STORE                |
+|                                                                        |
+|  +--------------------+  +--------------------+  +------------------+  |
+|  |  Online Feature    |  |  Offline Columnar  |  | Streaming Window |  |
+|  |  Store (LSM P99)   |  |  Store (Parquet)   |  | Pipeline Engine  |  |
+|  +---------+----------+  +---------+----------+  +--------+---------+  |
+|            |                       |                      |            |
+|            +-----------------------+----------------------+            |
+|                                    |                                   |
+|                      +-------------v--------------+                    |
+|                      |  Sync & Drift Coordinator  |                    |
+|                      |  (Parity, Welford, Repair) |                    |
+|                      +-------------+--------------+                    |
++====================================|===================================+
+                                     v
++========================================================================+
+|                    CORE FLASHSTORE LSM-TREE (LAYER 1)                  |
++========================================================================+
+```
+
+### 9.1 Dual-Tier Storage: Online LSM vs Offline Columnar Parquet
+- **Online Store (`OnlineStore`)**: Maps entity records directly to FlashStore LSM-tree keys (`fs:on:<view>:<entity>`). Supports configurable TTL caching, multi-entity batch lookups, and sub-millisecond p99 latency with column projection pushdown.
+- **Offline Store (`ColumnarStore`)**: High-throughput columnar file format partitioning features into Parquet-compatible row groups, column chunks, data pages, and footer metadata (`PAR1` framing). Enables zero-copy analytical scans with predicate pushdown.
+
+### 9.2 Real-Time Streaming Feature Aggregation
+- **Windowing Models**: Tumbling (non-overlapping), sliding (hopping), and session (inactivity-gap) windows.
+- **Event-Time Watermarks**: Tracks event time progression to detect and handle out-of-order or late-arriving events.
+- **Welford Accumulator**: Single-pass algorithm computing accurate running counts, sums, arithmetic means, and sample variances without keeping raw historical arrays in memory.
+
+### 9.3 Bidirectional Synchronization & Consistency Engine
+- **Materialization (`materialize_online_to_offline`)**: Periodically flushes active online entities into new columnar Parquet row groups for downstream analytical training pipelines.
+- **Backfilling (`backfill_offline_to_online`)**: Hydrates online LSM tables from historical columnar partitions across designated time ranges.
+- **Consistency Auditing (`check_consistency`)**: Verifies key parity across online and offline tiers, detecting drift and providing automated repair routines.
+
+### 9.4 Statistical Distribution Drift Detection
+- Compares streaming observation batches against registered historical baselines (`BaselineFeatureDistribution`).
+- Flags significant data drift using two-sample $z$-score hypothesis testing ($Z > \text{threshold}$) to trigger model retraining and operational alerts.
+
+### 9.5 Key Namespace Encoding & Crash Safety
+- Feature view schemas (`fs:schema:<view>`), online records (`fs:on:<view>:<entity>`), and snapshot manifests (`fs:snap:<view>:<ts>`) are transactionally updated using FlashStore's atomic `WriteBatch`.
+
+For comprehensive schemas, Parquet binary structures, mathematical formulations, and CLI operations, see the [Real-Time & Columnar Feature Store Architecture Guide](FEATURE_STORE.md).
+
+---
+
+## 10. Subsystem Technical Guides
+
+- 📊 **[Real-Time & Columnar Feature Store Architecture Guide](FEATURE_STORE.md)**: Dual-tier online/offline store, Parquet columnar format, streaming window aggregations, and statistical drift detection.
 - 🔌 **[Model Context Protocol (MCP) Architecture Guide](MCP_SERVER.md)**: JSON-RPC 2.0 framing, tool catalog, resource URIs, and prompt templates.
 - 🤖 **[Multi-Agent Swarm Architecture Guide](AGENT_WORKFLOW.md)**: Task graphs, adaptive routing, reflection loops, tools, and episodic memory.
 - 🧠 **[RAG & Reranker Architecture Guide](RAG_RERANKER.md)**: Hybrid BM25/vector search, Reciprocal Rank Fusion, cross-encoders, and semantic caching.

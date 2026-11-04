@@ -4,6 +4,10 @@ use crate::agent::{
 };
 use crate::cli::OutputFormat;
 use crate::engine::Stats;
+use crate::feature_store::{
+    ConsistencyReport, DriftReport, FeatureMetricsSnapshot, FeatureRecord, FeatureStoreSnapshot,
+    FeatureViewDefinition, HistoricalFeatureResponse, OnlineFeatureResponse, SyncReport,
+};
 use crate::mcp::{
     McpContent, McpGetPromptResult, McpPromptDefinition, McpResourceContent, McpResourceDefinition,
     McpToolDefinition, McpToolResult,
@@ -1255,6 +1259,453 @@ pub fn format_mcp_server_info(info: &serde_json::Value, format: OutputFormat) {
     }
 }
 
+/// Format and display a list of registered feature view schemas.
+pub fn format_feature_views(views: &[FeatureViewDefinition], format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(views).unwrap_or_else(|_| "[]".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("id\tentity_key\tfeatures\tttl_seconds\tdescription");
+            for v in views {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    v.id,
+                    v.entity_key,
+                    v.features.len(),
+                    v.ttl_seconds
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "none".into()),
+                    v.description.as_deref().unwrap_or("")
+                );
+            }
+        }
+        OutputFormat::Text => {
+            println!("=== Registered Feature Views ({}) ===", views.len());
+            if views.is_empty() {
+                println!("(no registered feature views)");
+            } else {
+                for (i, v) in views.iter().enumerate() {
+                    let ttl_str = match v.ttl_seconds {
+                        Some(t) => format!("ttl: {}s", t),
+                        None => "ttl: none".into(),
+                    };
+                    let desc = v.description.as_deref().unwrap_or("no description");
+                    println!(
+                        "{}) [{}] entity_key: '{}', features: {}, {} - {}",
+                        i + 1,
+                        v.id,
+                        v.entity_key,
+                        v.features.len(),
+                        ttl_str,
+                        desc
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Format and display full details of a single feature view schema.
+pub fn format_feature_view_detail(view: &FeatureViewDefinition, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(view).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\tfeature_name\tdata_type\tis_nullable\tdescription");
+            for f in &view.features {
+                println!(
+                    "{}\t{}\t{:?}\t{}\t{}",
+                    view.id,
+                    f.name,
+                    f.data_type,
+                    f.is_nullable,
+                    f.description.as_deref().unwrap_or("")
+                );
+            }
+        }
+        OutputFormat::Text => {
+            println!("=== Feature View: {} ===", view.id);
+            println!("Entity Key:   {}", view.entity_key);
+            println!(
+                "TTL:          {}",
+                view.ttl_seconds
+                    .map(|t| format!("{} seconds", t))
+                    .unwrap_or_else(|| "none (infinite)".into())
+            );
+            if let Some(desc) = &view.description {
+                println!("Description:  {}", desc);
+            }
+            if !view.tags.is_empty() {
+                println!("Tags:         {:?}", view.tags);
+            }
+            println!("Features ({}):", view.features.len());
+            for f in &view.features {
+                let nullable_tag = if f.is_nullable { " (nullable)" } else { "" };
+                let desc = f
+                    .description
+                    .as_ref()
+                    .map(|d| format!(" - {}", d))
+                    .unwrap_or_default();
+                println!(
+                    "  * {:<20} [{:?}]{}{}",
+                    f.name, f.data_type, nullable_tag, desc
+                );
+            }
+        }
+    }
+}
+
+/// Format and display online serving feature responses.
+pub fn format_online_feature_response(res: &OnlineFeatureResponse, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(res).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\tentity_id\tfeature_name\tvalue\ttimestamp");
+            for rec in &res.records {
+                for (fname, fval) in &rec.values {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        res.view_id, rec.entity_id, fname, fval, rec.timestamp_millis
+                    );
+                }
+            }
+        }
+        OutputFormat::Text => {
+            println!(
+                "=== Online Feature Serving: {} (latency: {} µs) ===",
+                res.view_id, res.latency_micros
+            );
+            if res.records.is_empty() && res.missing_keys.is_empty() {
+                println!("(no feature records returned)");
+            } else {
+                for rec in &res.records {
+                    println!(
+                        "Entity: {} (timestamp: {})",
+                        rec.entity_id, rec.timestamp_millis
+                    );
+                    for (fname, fval) in &rec.values {
+                        println!("  {:<20} = {}", fname, fval);
+                    }
+                }
+                if !res.missing_keys.is_empty() {
+                    let missing: Vec<&str> = res.missing_keys.iter().map(|k| k.as_str()).collect();
+                    println!("Missing / Expired Entities: {}", missing.join(", "));
+                }
+            }
+        }
+    }
+}
+
+/// Format and display historical columnar feature responses.
+pub fn format_historical_feature_response(res: &HistoricalFeatureResponse, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(res).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\ttotal_rows\trow_groups");
+            println!(
+                "{}\t{}\t{}",
+                res.view_id,
+                res.total_rows,
+                res.row_groups.len()
+            );
+        }
+        OutputFormat::Text => {
+            println!("=== Historical Feature Retrieval: {} ===", res.view_id);
+            println!("Total Rows Retrieved: {}", res.total_rows);
+            println!("Columnar Row Groups:  {}", res.row_groups.len());
+            for (i, rg) in res.row_groups.iter().enumerate() {
+                println!(
+                    "  RowGroup #{}: {} rows, {} columns, {} bytes",
+                    i + 1,
+                    rg.metadata.num_rows,
+                    rg.columns.len(),
+                    rg.metadata.total_byte_size
+                );
+            }
+        }
+    }
+}
+
+/// Format and display a slice of feature records (e.g., from streaming pipeline output).
+pub fn format_feature_records(records: &[FeatureRecord], format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(records).unwrap_or_else(|_| "[]".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\tentity_id\ttimestamp\tfeature_name\tvalue");
+            for rec in records {
+                for (fname, fval) in &rec.values {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        rec.view_id, rec.entity_id, rec.timestamp_millis, fname, fval
+                    );
+                }
+            }
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Records ({}) ===", records.len());
+            if records.is_empty() {
+                println!("(no records emitted)");
+            } else {
+                for (i, rec) in records.iter().enumerate() {
+                    println!(
+                        "{}) [{}] Entity: {} (timestamp: {})",
+                        i + 1,
+                        rec.view_id,
+                        rec.entity_id,
+                        rec.timestamp_millis
+                    );
+                    for (k, v) in &rec.values {
+                        println!("     * {:<16} = {}", k, v);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Format and display a feature synchronization report.
+pub fn format_feature_sync_report(report: &SyncReport, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\trows_synced\tduration_ms\tstatus");
+            println!(
+                "{}\t{}\t{}\t{}",
+                report.view_id, report.rows_synced, report.duration_ms, report.status
+            );
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Sync Report: {} ===", report.view_id);
+            println!("Rows Synchronized:   {}", report.rows_synced);
+            println!("Execution Duration:  {} ms", report.duration_ms);
+            println!("Operational Status:  {}", report.status);
+        }
+    }
+}
+
+/// Format and display an online-offline consistency report.
+pub fn format_feature_consistency_report(report: &ConsistencyReport, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("view_id\tis_consistent\tonline_count\toffline_count\tmatching_count");
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                report.view_id,
+                report.is_consistent,
+                report.online_count,
+                report.offline_count,
+                report.matching_count
+            );
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Parity & Consistency: {} ===", report.view_id);
+            println!(
+                "Consistent:          {}",
+                if report.is_consistent {
+                    "YES (100% parity)"
+                } else {
+                    "NO (drift/mismatch)"
+                }
+            );
+            println!("Online Entities:     {}", report.online_count);
+            println!("Offline Entities:    {}", report.offline_count);
+            println!("Matching Entities:   {}", report.matching_count);
+            if !report.missing_in_offline.is_empty() {
+                let ids: Vec<&str> = report
+                    .missing_in_offline
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect();
+                println!("Missing in Offline:  {}", ids.join(", "));
+            }
+            if !report.missing_in_online.is_empty() {
+                let ids: Vec<&str> = report
+                    .missing_in_online
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect();
+                println!("Missing in Online:   {}", ids.join(", "));
+            }
+        }
+    }
+}
+
+/// Format and display feature store metrics and latency summaries.
+pub fn format_feature_metrics(metrics: &FeatureMetricsSnapshot, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(metrics).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("metric\tvalue");
+            println!("uptime_seconds\t{}", metrics.uptime_seconds);
+            println!("online_reads\t{}", metrics.online_reads);
+            println!("online_writes\t{}", metrics.online_writes);
+            println!("records_ingested\t{}", metrics.records_ingested);
+            println!("batches_ingested\t{}", metrics.batches_ingested);
+            println!("cache_hits\t{}", metrics.cache_hits);
+            println!("cache_misses\t{}", metrics.cache_misses);
+            println!("cache_hit_rate\t{:.4}", metrics.cache_hit_rate);
+            println!("window_emits\t{}", metrics.window_emits);
+            println!("drift_alerts\t{}", metrics.drift_alerts);
+            println!("read_latency_avg_ms\t{:.3}", metrics.read_latency.avg_ms);
+            println!("write_latency_avg_ms\t{:.3}", metrics.write_latency.avg_ms);
+            println!("batch_latency_avg_ms\t{:.3}", metrics.batch_latency.avg_ms);
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Store Telemetry & Metrics ===");
+            println!("Uptime:              {} seconds", metrics.uptime_seconds);
+            println!("Online Reads:        {}", metrics.online_reads);
+            println!("Online Writes:       {}", metrics.online_writes);
+            println!("Records Ingested:    {}", metrics.records_ingested);
+            println!("Batches Ingested:    {}", metrics.batches_ingested);
+            println!(
+                "Cache Hits / Misses: {} / {} ({:.2}% hit rate)",
+                metrics.cache_hits,
+                metrics.cache_misses,
+                metrics.cache_hit_rate * 100.0
+            );
+            println!("Window Emits:        {}", metrics.window_emits);
+            println!("Drift Alerts:        {}", metrics.drift_alerts);
+            println!(
+                "Read Latency:        avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
+                metrics.read_latency.avg_ms,
+                metrics.read_latency.min_ms,
+                metrics.read_latency.max_ms
+            );
+            println!(
+                "Write Latency:       avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
+                metrics.write_latency.avg_ms,
+                metrics.write_latency.min_ms,
+                metrics.write_latency.max_ms
+            );
+            println!(
+                "Batch Latency:       avg: {:.3}ms, min: {:.3}ms, max: {:.3}ms",
+                metrics.batch_latency.avg_ms,
+                metrics.batch_latency.min_ms,
+                metrics.batch_latency.max_ms
+            );
+        }
+    }
+}
+
+/// Format and display a statistical drift detection report.
+pub fn format_drift_report(report: &DriftReport, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("feature\tz_score\tdrifted");
+            for (fname, score) in &report.drift_scores {
+                let is_drift = report.drifted_features.contains(fname);
+                println!("{}\t{:.4}\t{}", fname, score, is_drift);
+            }
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Distribution Drift Report ===");
+            println!("Features Checked:    {}", report.total_features_checked);
+            println!("Detection Threshold: z-score > {:.2}", report.threshold);
+            println!(
+                "Drift Detected:      {}",
+                if report.is_drift_detected() {
+                    "YES (STATISTICAL SHIFT)"
+                } else {
+                    "NO (STABLE)"
+                }
+            );
+            if !report.drift_scores.is_empty() {
+                println!("Feature Z-Scores:");
+                for (fname, score) in &report.drift_scores {
+                    let flag = if report.drifted_features.contains(fname) {
+                        " [DRIFTED]"
+                    } else {
+                        ""
+                    };
+                    println!("  * {:<20} z-score = {:.4}{}", fname, score, flag);
+                }
+            }
+            if !report.warnings.is_empty() {
+                println!("Warnings:");
+                for w in &report.warnings {
+                    println!("  ! {}", w);
+                }
+            }
+        }
+    }
+}
+
+/// Format and display a feature store snapshot summary.
+pub fn format_feature_snapshot_summary(snapshot: &FeatureStoreSnapshot, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".into())
+            );
+        }
+        OutputFormat::Tsv => {
+            println!("name\ttimestamp\tviews\trecords");
+            println!(
+                "{}\t{}\t{}\t{}",
+                snapshot.name,
+                snapshot.timestamp_millis,
+                snapshot.views.len(),
+                snapshot.records.len()
+            );
+        }
+        OutputFormat::Text => {
+            println!("=== Feature Store Snapshot: {} ===", snapshot.name);
+            println!("Creation Timestamp:  {}", snapshot.timestamp_millis);
+            println!("Saved Feature Views: {}", snapshot.views.len());
+            for v in &snapshot.views {
+                println!("  * view: {} (entity: {})", v.id, v.entity_key);
+            }
+            println!("Persisted Records:   {}", snapshot.records.len());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,5 +2012,139 @@ mod tests {
         format_mcp_server_info(&info, OutputFormat::Json);
         format_mcp_server_info(&info, OutputFormat::Tsv);
         format_mcp_server_info(&info, OutputFormat::Text);
+    }
+
+    #[test]
+    fn test_format_feature_store_structures() {
+        use crate::feature_store::{
+            ConsistencyReport, DriftReport, EntityId, FeatureDataType, FeatureMetricsSnapshot,
+            FeatureName, FeatureRecord, FeatureSchema, FeatureStoreSnapshot, FeatureValue,
+            FeatureViewDefinition, FeatureViewId, HistoricalFeatureResponse, LatencySummary,
+            OnlineFeatureResponse, SyncReport,
+        };
+        use std::collections::HashMap;
+
+        let mut view = FeatureViewDefinition::new("user_features", "user_id");
+        view.features
+            .push(FeatureSchema::new("clicks", FeatureDataType::Int64));
+        view.features.push(
+            FeatureSchema::builder("spend", FeatureDataType::Float64)
+                .nullable(true)
+                .build(),
+        );
+        view.ttl_seconds = Some(3600);
+        view.description = Some("User level aggregated behavioral features".into());
+
+        format_feature_views(&[view.clone()], OutputFormat::Json);
+        format_feature_views(&[view.clone()], OutputFormat::Tsv);
+        format_feature_views(&[view.clone()], OutputFormat::Text);
+        format_feature_views(&[], OutputFormat::Text);
+
+        format_feature_view_detail(&view, OutputFormat::Json);
+        format_feature_view_detail(&view, OutputFormat::Tsv);
+        format_feature_view_detail(&view, OutputFormat::Text);
+
+        let record = FeatureRecord::new("user_features", "usr_1", 1000)
+            .with_feature("clicks", FeatureValue::Int64(42))
+            .with_feature("spend", FeatureValue::Float64(99.5));
+
+        let online_res = OnlineFeatureResponse {
+            view_id: FeatureViewId::new("user_features"),
+            records: vec![record.clone()],
+            missing_keys: vec![EntityId::new("usr_missing")],
+            latency_micros: 250,
+        };
+
+        format_online_feature_response(&online_res, OutputFormat::Json);
+        format_online_feature_response(&online_res, OutputFormat::Tsv);
+        format_online_feature_response(&online_res, OutputFormat::Text);
+
+        let empty_online = OnlineFeatureResponse {
+            view_id: FeatureViewId::new("user_features"),
+            records: vec![],
+            missing_keys: vec![],
+            latency_micros: 50,
+        };
+        format_online_feature_response(&empty_online, OutputFormat::Text);
+
+        let hist_res = HistoricalFeatureResponse {
+            view_id: FeatureViewId::new("user_features"),
+            row_groups: vec![],
+            total_rows: 0,
+        };
+        format_historical_feature_response(&hist_res, OutputFormat::Json);
+        format_historical_feature_response(&hist_res, OutputFormat::Tsv);
+        format_historical_feature_response(&hist_res, OutputFormat::Text);
+
+        format_feature_records(std::slice::from_ref(&record), OutputFormat::Json);
+        format_feature_records(std::slice::from_ref(&record), OutputFormat::Tsv);
+        format_feature_records(&[record], OutputFormat::Text);
+        format_feature_records(&[], OutputFormat::Text);
+
+        let sync_rep = SyncReport {
+            view_id: FeatureViewId::new("user_features"),
+            rows_synced: 100,
+            duration_ms: 15,
+            status: "SUCCESS".into(),
+        };
+        format_feature_sync_report(&sync_rep, OutputFormat::Json);
+        format_feature_sync_report(&sync_rep, OutputFormat::Tsv);
+        format_feature_sync_report(&sync_rep, OutputFormat::Text);
+
+        let consistency_rep = ConsistencyReport {
+            view_id: FeatureViewId::new("user_features"),
+            online_count: 50,
+            offline_count: 50,
+            matching_count: 50,
+            missing_in_offline: vec![],
+            missing_in_online: vec![],
+            is_consistent: true,
+        };
+        format_feature_consistency_report(&consistency_rep, OutputFormat::Json);
+        format_feature_consistency_report(&consistency_rep, OutputFormat::Tsv);
+        format_feature_consistency_report(&consistency_rep, OutputFormat::Text);
+
+        let metrics = FeatureMetricsSnapshot {
+            uptime_seconds: 3600,
+            online_reads: 1000,
+            online_writes: 500,
+            records_ingested: 500,
+            batches_ingested: 20,
+            cache_hits: 800,
+            cache_misses: 200,
+            cache_hit_rate: 0.8,
+            window_emits: 50,
+            drift_alerts: 1,
+            read_latency: LatencySummary::default(),
+            write_latency: LatencySummary::default(),
+            batch_latency: LatencySummary::default(),
+            streaming_latency: LatencySummary::default(),
+        };
+        format_feature_metrics(&metrics, OutputFormat::Json);
+        format_feature_metrics(&metrics, OutputFormat::Tsv);
+        format_feature_metrics(&metrics, OutputFormat::Text);
+
+        let mut drift_scores = HashMap::new();
+        drift_scores.insert(FeatureName::new("spend"), 4.2);
+        let drift_rep = DriftReport {
+            total_features_checked: 2,
+            drifted_features: vec![FeatureName::new("spend")],
+            drift_scores,
+            threshold: 3.0,
+            warnings: vec!["spend shifted significantly".into()],
+        };
+        format_drift_report(&drift_rep, OutputFormat::Json);
+        format_drift_report(&drift_rep, OutputFormat::Tsv);
+        format_drift_report(&drift_rep, OutputFormat::Text);
+
+        let snapshot = FeatureStoreSnapshot {
+            name: "snap_test".into(),
+            timestamp_millis: 123456789,
+            views: vec![view],
+            records: vec![],
+        };
+        format_feature_snapshot_summary(&snapshot, OutputFormat::Json);
+        format_feature_snapshot_summary(&snapshot, OutputFormat::Tsv);
+        format_feature_snapshot_summary(&snapshot, OutputFormat::Text);
     }
 }

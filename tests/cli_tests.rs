@@ -4,7 +4,7 @@ use flash_store::cli::formatter::{format_kv_pairs, format_stats};
 use flash_store::cli::repl::{execute_repl_command, tokenize_line};
 use flash_store::cli::{
     open_agent_pipeline, open_db, open_mcp_subsystem, open_rag_pipeline, run, AgentCmd, Cmd,
-    GlobalOpts, McpCmd, OutputFormat, RagCmd,
+    FeaturesCmd, GlobalOpts, McpCmd, OutputFormat, RagCmd,
 };
 use flash_store::config::OptionsBuilder;
 use flash_store::engine::{FlashStore, Stats};
@@ -1863,6 +1863,447 @@ fn test_repl_mcp_full_session() -> Result<()> {
     // 10. MCP prefix alias: MCP-TOOLS
     let res = execute_repl_command(&db, &["MCP-TOOLS".into()])?;
     assert!(res.unwrap().contains("=== MCP Tools"));
+
+    Ok(())
+}
+
+#[test]
+fn test_cli_features_full_lifecycle() -> Result<()> {
+    let dir = tempdir().unwrap();
+    let opts = GlobalOpts {
+        path: dir.path().to_path_buf(),
+        quiet: true,
+        ..Default::default()
+    };
+
+    // 1. Register Feature View
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::RegisterView {
+                id: "user_features".into(),
+                entity_key: "user_id".into(),
+                features: vec![
+                    "clicks:int64".into(),
+                    "spend:float64".into(),
+                    "active:bool".into(),
+                ],
+                ttl: Some(3600),
+                description: Some("User activity features".into()),
+                tags: vec!["tier=prod".into()],
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 2. List Views (Text, JSON, TSV)
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Views {
+                id: None,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Views {
+                id: None,
+                format: "json".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Views {
+                id: None,
+                format: "tsv".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // Describe specific view
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Views {
+                id: Some("user_features".into()),
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 3. Put online features
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Put {
+                view: "user_features".into(),
+                entity: Some("usr_100".into()),
+                values: vec![
+                    "clicks=42".into(),
+                    "spend=199.95".into(),
+                    "active=true".into(),
+                ],
+                timestamp: Some(1_700_000_000_000),
+                file: None,
+                batch: None,
+                online_only: false,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 4. Ingest batch via raw JSON string
+    let batch_json = r#"[
+        {
+            "view_id": "user_features",
+            "entity_id": "usr_101",
+            "timestamp_millis": 1700000000000,
+            "values": {
+                "clicks": 10,
+                "spend": 50.0,
+                "active": false
+            }
+        }
+    ]"#;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Put {
+                view: "user_features".into(),
+                entity: None,
+                values: vec![],
+                timestamp: None,
+                file: None,
+                batch: Some(batch_json.into()),
+                online_only: false,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 5. Get online features (positional and projected)
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Get {
+                view: "user_features".into(),
+                entity: Some("usr_100".into()),
+                entity_flag: None,
+                entities: None,
+                features: Some("clicks,spend".into()),
+                format: "json".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // Multi-entity Get via --entities flag in TSV
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Get {
+                view: "user_features".into(),
+                entity: None,
+                entity_flag: None,
+                entities: Some("usr_100,usr_101".into()),
+                features: None,
+                format: "tsv".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 6. Historical query (columnar)
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Historical {
+                view: "user_features".into(),
+                entities: "usr_100,usr_101".into(),
+                features: None,
+                start: 0,
+                end: i64::MAX,
+                as_of: None,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 7. Verify consistency and bidirectional sync
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Sync {
+                view: "user_features".into(),
+                action: "verify".into(),
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Sync {
+                view: "user_features".into(),
+                action: "online-to-offline".into(),
+                format: "json".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Sync {
+                view: "user_features".into(),
+                action: "offline-to-online".into(),
+                format: "tsv".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 8. Stream processing
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Stream {
+                view: "user_features".into(),
+                event: Some("usr_100:spend:25.5:1700000001000".into()),
+                file: None,
+                window_size: 10_000,
+                slide: None,
+                watermark_delay: 1000,
+                extractors: vec!["spend:spend:sum".into()],
+                flush: true,
+                ingest: true,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 9. Telemetry metrics
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Metrics {
+                format: "json".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 10. Drift baseline and evaluation
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Drift {
+                feature: "spend".into(),
+                set_baseline: Some("100.0,15.0,500".into()),
+                evaluate: None,
+                threshold: 3.0,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Drift {
+                feature: "spend".into(),
+                set_baseline: None,
+                evaluate: Some("160.0,15.0,200".into()),
+                threshold: 3.0,
+                format: "json".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 11. Snapshot create, list, restore, delete
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Snapshot {
+                action: "create".into(),
+                name: Some("test_snap_1".into()),
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Snapshot {
+                action: "list".into(),
+                name: None,
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Snapshot {
+                action: "restore".into(),
+                name: Some("test_snap_1".into()),
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Snapshot {
+                action: "delete".into(),
+                name: Some("test_snap_1".into()),
+                format: "text".into(),
+            },
+        },
+        &opts,
+    )?;
+
+    // 12. Delete entity feature, then delete whole view
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Delete {
+                view: "user_features".into(),
+                entity: Some("usr_100".into()),
+            },
+        },
+        &opts,
+    )?;
+    run(
+        Cmd::Features {
+            command: FeaturesCmd::Delete {
+                view: "user_features".into(),
+                entity: None,
+            },
+        },
+        &opts,
+    )?;
+
+    Ok(())
+}
+
+#[test]
+fn test_repl_features_full_session() -> Result<()> {
+    let dir = tempdir().unwrap();
+    let options = OptionsBuilder::new().dir(dir.path()).build();
+    let db = FlashStore::open(options)?;
+
+    // 1. Register view
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "REGISTER".into(),
+            "session_view".into(),
+            "session_id".into(),
+            "pageviews:int64".into(),
+            "bounce:bool".into(),
+        ],
+    )?;
+    assert!(res.unwrap().contains("Registered feature view"));
+
+    // 2. List views
+    let res = execute_repl_command(&db, &["FEATURES".into(), "VIEWS".into()])?;
+    assert!(res.unwrap().contains("session_view"));
+
+    // 3. View detail
+    let res = execute_repl_command(
+        &db,
+        &["FEATURES".into(), "VIEW".into(), "session_view".into()],
+    )?;
+    assert!(res.unwrap().contains("pageviews"));
+
+    // 4. Put feature values
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "PUT".into(),
+            "session_view".into(),
+            "sess_99".into(),
+            "pageviews=7".into(),
+            "bounce=false".into(),
+        ],
+    )?;
+    let put_out = res.unwrap();
+    assert!(put_out.contains("Ingested"), "got: {}", put_out);
+
+    // 5. Get online features
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "GET".into(),
+            "session_view".into(),
+            "sess_99".into(),
+        ],
+    )?;
+    let out = res.unwrap();
+    assert!(out.contains("sess_99"));
+    assert!(out.contains("pageviews"));
+
+    // 6. Query historical features
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "HISTORICAL".into(),
+            "session_view".into(),
+            "sess_99".into(),
+        ],
+    )?;
+    assert!(res.unwrap().contains("=== Historical Features"));
+
+    // 7. Verify sync
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "SYNC".into(),
+            "session_view".into(),
+            "verify".into(),
+        ],
+    )?;
+    assert!(res.unwrap().contains("=== Consistency"));
+
+    // 8. Metrics
+    let res = execute_repl_command(&db, &["FEATURES".into(), "METRICS".into()])?;
+    assert!(res.unwrap().contains("=== Feature Store Telemetry"));
+
+    // 9. Snapshot create, list, restore
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "SNAPSHOT".into(),
+            "create".into(),
+            "repl_snap_1".into(),
+        ],
+    )?;
+    assert!(res.unwrap().contains("Created snapshot"));
+
+    let res = execute_repl_command(&db, &["FEATURES".into(), "SNAPSHOT".into(), "list".into()])?;
+    assert!(res.unwrap().contains("repl_snap_1"));
+
+    let res = execute_repl_command(
+        &db,
+        &[
+            "FEATURES".into(),
+            "SNAPSHOT".into(),
+            "restore".into(),
+            "repl_snap_1".into(),
+        ],
+    )?;
+    assert!(res.unwrap().contains("Restored snapshot"));
+
+    // 10. Prefix aliases (FS and FS-VIEWS)
+    let res = execute_repl_command(&db, &["FS".into(), "VIEWS".into()])?;
+    assert!(res.unwrap().contains("session_view"));
+
+    let res = execute_repl_command(&db, &["FS-VIEWS".into()])?;
+    assert!(res.unwrap().contains("session_view"));
 
     Ok(())
 }

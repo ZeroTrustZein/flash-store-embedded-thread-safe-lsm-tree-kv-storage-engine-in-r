@@ -14,6 +14,7 @@
 //! - **RAG & Reranker Subsystem**: Native hybrid BM25/vector retrieval, cross-encoder reranking, semantic caching, and LLM context assembly.
 //! - **Multi-Agent Workflow Subsystem**: Autonomous task graph orchestration, adaptive routing, stateful reflection loops, dynamic tool calling, episodic memory, and telemetry.
 //! - **Model Context Protocol (MCP) Subsystem**: Native JSON-RPC 2.0 endpoints exposing LSM storage, RAG search, and agent swarm tools/resources/prompts to LLM host clients.
+//! - **Feature Store Subsystem**: Real-time online serving backed by LSM-tree, analytical historical queries via Parquet-compatible columnar partitions, streaming window aggregation, and statistical drift detection.
 //!
 //! ## Quick Start
 //!
@@ -152,6 +153,38 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Real-Time Feature Store Quick Start
+//!
+//! ```rust
+//! use flash_store::prelude::*;
+//!
+//! # fn main() -> Result<()> {
+//! # let dir = tempfile::tempdir().unwrap();
+//! let engine = FeatureStoreEngine::open(dir.path())?;
+//!
+//! let view = FeatureViewDefinition::builder("user_features", "user_id")
+//!     .description("User behavioral features")
+//!     .feature(FeatureSchema::builder("click_count", FeatureDataType::Int64).build())
+//!     .feature(FeatureSchema::builder("ctr", FeatureDataType::Float64).build())
+//!     .build();
+//! engine.register_view(view, None)?;
+//!
+//! let mut batch = FeatureBatch::new(Some("user_features".into()));
+//! batch.push(
+//!     FeatureRecord::new("user_features", "usr_101", 1_700_000_000_000)
+//!         .with_feature("click_count", 42i64)
+//!         .with_feature("ctr", 0.085f64)
+//! );
+//! engine.ingest_batch(&batch)?;
+//!
+//! let req = OnlineFeatureRequest::new("user_features", vec!["usr_101".into()]);
+//! let resp = engine.get_online(&req)?;
+//! assert_eq!(resp.records.len(), 1);
+//! assert_eq!(resp.records[0].get("click_count").unwrap().as_i64(), Some(42));
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod agent;
 pub mod batch;
@@ -161,6 +194,7 @@ pub mod compaction;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod feature_store;
 pub mod iterator;
 pub mod manifest;
 pub mod mcp;
@@ -169,6 +203,24 @@ pub mod rag;
 pub mod sstable;
 pub mod types;
 pub mod wal;
+
+pub use feature_store as features;
+pub use feature_store::{
+    AggregationFunction, BaselineFeatureDistribution, ColumnChunk, ColumnChunkMetadata,
+    ColumnDescriptor, ColumnarStore, ConsistencyReport, DriftDetector, DriftReport, EntityId,
+    ExtractorSpec, FeatureBatch, FeatureCallbackEventHandler, FeatureCollectingEventHandler,
+    FeatureDataType, FeatureEvent, FeatureEventBroadcaster, FeatureEventHandler,
+    FeatureMetricsEventHandler, FeatureMetricsSnapshot, FeatureMetricsTracker, FeatureName,
+    FeatureRecord, FeatureSchema, FeatureSchemaBuilder, FeatureStoreAdapter, FeatureStoreEngine,
+    FeatureStoreKey, FeatureStoreSnapshot, FeatureStreamPipeline, FeatureSyncCoordinator,
+    FeatureValue, FeatureViewBuilder, FeatureViewDefinition, FeatureViewId,
+    HistoricalFeatureRequest, HistoricalFeatureResponse, OfflineColumnarStore,
+    OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore, OnlineStore,
+    ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
+    ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
+    StreamEvent, StreamingAccumulator, StreamingPipeline, SyncReport, WindowType, PARQUET_MAGIC,
+    PREFIX_FS_ENTITY, PREFIX_FS_ONLINE, PREFIX_FS_SNAPSHOT, PREFIX_FS_VIEW,
+};
 
 pub use agent::{
     compute_aggregate_score, create_standard_tool_registry, format_revision_prompt,
@@ -270,6 +322,22 @@ pub mod prelude {
     pub use crate::config::{Options, OptionsBuilder};
     pub use crate::engine::{FlashStore, Stats};
     pub use crate::error::{FlashStoreError, Result};
+    pub use crate::feature_store::{
+        AggregationFunction, BaselineFeatureDistribution, ColumnChunk, ColumnChunkMetadata,
+        ColumnDescriptor, ColumnarStore, ConsistencyReport, DriftDetector, DriftReport, EntityId,
+        ExtractorSpec, FeatureBatch, FeatureCallbackEventHandler, FeatureCollectingEventHandler,
+        FeatureDataType, FeatureEvent, FeatureEventBroadcaster, FeatureEventHandler,
+        FeatureMetricsEventHandler, FeatureMetricsSnapshot, FeatureMetricsTracker, FeatureName,
+        FeatureRecord, FeatureSchema, FeatureSchemaBuilder, FeatureStoreAdapter,
+        FeatureStoreEngine, FeatureStoreKey, FeatureStoreSnapshot, FeatureStreamPipeline,
+        FeatureSyncCoordinator, FeatureValue, FeatureViewBuilder, FeatureViewDefinition,
+        FeatureViewId, HistoricalFeatureRequest, HistoricalFeatureResponse, OfflineColumnarStore,
+        OnlineFeatureRequest, OnlineFeatureResponse, OnlineFeatureStore, OnlineStore,
+        ParquetCompression, ParquetEncoding, ParquetFileMetadata, ParquetLogicalType,
+        ParquetPhysicalType, ParquetSchema, PipelineConfig, PipelineId, RowGroup, RowGroupMetadata,
+        StreamEvent, StreamingAccumulator, StreamingPipeline, SyncReport, WindowType,
+        PARQUET_MAGIC, PREFIX_FS_ENTITY, PREFIX_FS_ONLINE, PREFIX_FS_SNAPSHOT, PREFIX_FS_VIEW,
+    };
     pub use crate::iterator::{
         MemtableIterator, MergingIterator, SSTableIterator, StorageIterator,
     };

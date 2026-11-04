@@ -4,7 +4,7 @@
 [![CI Status](https://github.com/ZeroTrustZein/flash-store/actions/workflows/ci.yml/badge.svg)](https://github.com/ZeroTrustZein/flash-store/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rustc-1.75%2B-brightgreen.svg)](https://blog.rust-lang.org/)
 
-**FlashStore** is an embedded, thread-safe, high-performance Log-Structured Merge-Tree (LSM-Tree) key-value storage engine engineered in 100% safe Rust, featuring a native **RAG (Retrieval-Augmented Generation), Cross-Encoder Reranking, and Semantic Caching Subsystem**, an **Autonomous Multi-Agent Swarm Workflow Engine**, and a **Model Context Protocol (MCP) Server & Tool Suite**. Designed for predictable write throughput, robust crash resilience, low-latency point lookups, fast range scans, intelligent vector-lexical retrieval, multi-agent task execution, and seamless LLM agent tool calling, FlashStore provides a modular 4-tier architecture with Write-Ahead Logging (WAL), concurrent in-memory MemTables, immutable SSTables with probabilistic Bloom filters, an LRU Block Cache, multi-level Compaction, atomic `WriteBatch` persistence, hybrid BM25/vector search, cross-encoder reranking, adaptive task routing, stateful reflection loops, episodic memory, and JSON-RPC 2.0 MCP server endpoints.
+**FlashStore** is an embedded, thread-safe, high-performance Log-Structured Merge-Tree (LSM-Tree) key-value storage engine engineered in 100% safe Rust, featuring a native **RAG (Retrieval-Augmented Generation), Cross-Encoder Reranking, and Semantic Caching Subsystem**, an **Autonomous Multi-Agent Swarm Workflow Engine**, a **Model Context Protocol (MCP) Server & Tool Suite**, and a **Real-Time & Columnar Feature Store Subsystem**. Designed for predictable write throughput, robust crash resilience, low-latency point lookups, fast range scans, intelligent vector-lexical retrieval, multi-agent task execution, seamless LLM agent tool calling, and dual-tier online/offline ML feature serving, FlashStore provides a modular 5-tier architecture with Write-Ahead Logging (WAL), concurrent in-memory MemTables, immutable SSTables with probabilistic Bloom filters, an LRU Block Cache, multi-level Compaction, atomic `WriteBatch` persistence, hybrid BM25/vector search, cross-encoder reranking, adaptive task routing, stateful reflection loops, episodic memory, JSON-RPC 2.0 MCP endpoints, Parquet-compatible columnar partitioning, streaming window aggregations, and statistical feature drift detection.
 
 ---
 
@@ -12,13 +12,14 @@
 
 - [Key Highlights](#-key-highlights)
 - [Architecture & Design](#-architecture--design)
-  - [4-Tier Layered Architecture](#4-tier-layered-architecture)
+  - [5-Tier Layered Architecture](#5-tier-layered-architecture)
   - [Storage Engine Write Path (Insert / Update / Delete / Batch)](#storage-engine-write-path-insert--update--delete--batch)
   - [Storage Engine Read Path (Point Lookup)](#storage-engine-read-path-point-lookup)
   - [SSTable File Layout](#sstable-file-layout)
   - [RAG & Reranker Subsystem Architecture](#rag--reranker-subsystem-architecture)
   - [Autonomous Multi-Agent Swarm Architecture](#autonomous-multi-agent-swarm-architecture)
   - [Model Context Protocol (MCP) Subsystem Architecture](#model-context-protocol-mcp-subsystem-architecture)
+  - [Real-Time & Columnar Feature Store Architecture](#real-time--columnar-feature-store-architecture)
 - [Feature Matrix](#-feature-matrix)
 - [Installation & Setup](#-installation--setup)
 - [Rust API Reference](#-rust-api-reference)
@@ -33,6 +34,7 @@
   - [RAG Retrieval & Reranker Pipeline API](#rag-retrieval--reranker-pipeline-api)
   - [Autonomous Multi-Agent Swarm Workflow API](#autonomous-multi-agent-swarm-workflow-api)
   - [Model Context Protocol (MCP) Server API](#model-context-protocol-mcp-server-api)
+  - [Real-Time & Columnar Feature Store API](#real-time--columnar-feature-store-api)
 - [Command Line Interface (`flash-cli`) & Dedicated Server (`flash-mcp`)](#-command-line-interface-flash-cli--dedicated-server-flash-mcp)
   - [CLI Overview & Global Flags](#cli-overview--global-flags)
   - [One-Shot Subcommands](#one-shot-subcommands)
@@ -42,6 +44,7 @@
   - [RAG & Vector Search Subcommands (`flash-cli rag`)](#rag--vector-search-subcommands-flash-cli-rag)
   - [Autonomous Multi-Agent Swarm Commands (`flash-cli agent`)](#autonomous-multi-agent-swarm-commands-flash-cli-agent)
   - [Model Context Protocol Commands (`flash-cli mcp`)](#model-context-protocol-commands-flash-cli-mcp)
+  - [Feature Store Commands (`flash-cli features`)](#feature-store-commands-flash-cli-features)
   - [Dedicated MCP Server Binary (`flash-mcp`)](#dedicated-mcp-server-binary-flash-mcp)
 - [Engine Internals Deep Dive](#-engine-internals-deep-dive)
   - [1. Write-Ahead Log (WAL)](#1-write-ahead-log-wal)
@@ -54,6 +57,7 @@
   - [8. Hybrid RAG Retrieval, Reranking & Caching](#8-hybrid-rag-retrieval-reranking--caching)
   - [9. Autonomous Swarm Task Graphs, Adaptive Routing & Reflection](#9-autonomous-swarm-task-graphs-adaptive-routing--reflection)
   - [10. Model Context Protocol (MCP) Server & Interoperability](#10-model-context-protocol-mcp-server--interoperability)
+  - [11. Real-Time & Columnar Feature Store](#11-real-time--columnar-feature-store)
 - [Configuration Reference](#-configuration-reference)
 - [Code Examples](#-code-examples)
   - [Basic CRUD Lifecycle](#basic-crud-lifecycle)
@@ -64,6 +68,7 @@
   - [End-to-End RAG Pipeline & Semantic Caching](#end-to-end-rag-pipeline--semantic-caching)
   - [Autonomous Multi-Agent Swarm Workflow](#autonomous-multi-agent-swarm-workflow)
   - [Model Context Protocol (MCP) Server Demo](#model-context-protocol-mcp-server-demo)
+  - [Real-Time and Columnar Feature Store Workflow](#real-time-and-columnar-feature-store-workflow)
 - [Deep Technical Documentation](#-deep-technical-documentation)
 - [Benchmarks & Performance](#-benchmarks--performance)
 - [Testing & Quality Assurance](#-testing--quality-assurance)
@@ -90,12 +95,17 @@
 - **Dual-Tier Memory (Blackboard & Episodic)**: Shared in-memory working scratchpad combined with persistent episodic memory supporting associative semantic recall scoring.
 - **Native Model Context Protocol (MCP) Server**: Full JSON-RPC 2.0 implementation over `stdio` and memory transports, exposing tools (`flash_get`, `flash_put`, `flash_delete`, `flash_scan`, `flash_stats`, `flash_rag_query`, `flash_agent_run`), telemetry resources (`flash://stats`, `flash://manifest`, `flash://rag/stats`, `flash://agent/state`), prompt templates (`flash_troubleshoot`, `flash_rag_synthesize`), and pub/sub notifications.
 - **Dedicated MCP Daemon (`flash-mcp`) & Rich CLI (`flash-cli`)**: Instant integration with Claude Desktop, Cursor, and OpenCode, paired with a full-featured CLI supporting KV operations, RAG pipelines, multi-agent workflows, text/JSON/TSV formats, batch files, and SSTable binary dissection.
+- **Real-Time Online Feature Serving**: Sub-millisecond p99 inference retrieval backed by the LSM engine, configurable TTL expiration, multi-entity batch queries, and column projection pushdown.
+- **Analytical Offline Parquet Columnar Storage**: Parquet-compatible partition format (`PAR1`) with horizontal row groups, vertical column chunks, and min/max chunk statistics for partition and block pruning.
+- **Point-in-Time Historical Queries**: Temporal as-of joins and interval filtering reproducing training features exactly as of observation timestamps without future-data leakage.
+- **Streaming Window Aggregations & Single-Pass Welford**: Tumbling, sliding, and session windows with watermark delay tracking and online Welford variance/mean accumulators.
+- **Bidirectional Sync Coordinator & Drift Detection**: Automated online-to-offline materialization, offline-to-online backfilling, consistency verification, and two-sample $z$-score statistical drift detection.
 
 ---
 
 ## 🏗 Architecture & Design
 
-### 4-Tier Layered Architecture
+### 5-Tier Layered Architecture
 
 ```
 +========================================================================+
@@ -108,6 +118,24 @@
                          JSON-RPC 2.0 Protocol Framing
                                     |
                                     v
++========================================================================+
+|             LAYER 5: REAL-TIME & COLUMNAR FEATURE STORE                |
+|                                                                        |
+|  +--------------------+  +--------------------+  +------------------+  |
+|  |  Online Feature    |  |  Offline Columnar  |  | Streaming Window |  |
+|  |  Store (LSM P99)   |  |  Store (Parquet)   |  | Pipeline Engine  |  |
+|  +---------+----------+  +---------+----------+  +--------+---------+  |
+|            |                       |                      |            |
+|            +-----------------------+----------------------+            |
+|                                    |                                   |
+|                      +-------------v--------------+                    |
+|                      |  Sync & Drift Coordinator  |                    |
+|                      |  (Parity, Welford, Repair) |                    |
+|                      +-------------+--------------+                    |
++====================================|===================================+
+                                     |
+       +-----------------------------+-----------------------------+
+       v                             v                             v
 +========================================================================+
 |             LAYER 4: MODEL CONTEXT PROTOCOL (MCP) SUBSYSTEM            |
 |                                                                        |
@@ -299,6 +327,42 @@ FlashStore features an autonomous multi-agent orchestration layer directly on to
 
 ---
 
+### Real-Time & Columnar Feature Store Architecture
+
+FlashStore's Feature Store subsystem bridges real-time inference and offline training through an integrated dual-tier architecture:
+
+```
+                                [ Streaming Ingestion / Client Feature Ingest ]
+                                                       │
+                                                       ▼
+                                     ┌───────────────────────────────────┐
+                                     │     FeatureStoreEngine (Facade)   │
+                                     │ (View Registry, Dual-Write Router)│
+                                     └─────────────────┬─────────────────┘
+                                                       │
+                           ┌───────────────────────────┴───────────────────────────┐
+                           │ Dual-Write Path                                       │
+                           ▼                                                       ▼
+        ┌─────────────────────────────────────┐                 ┌─────────────────────────────────────┐
+        │       Online Store (LSM Engine)     │                 │   Offline Store (Parquet Columnar)  │
+        │       `fs:on:<view>:<entity>`       │                 │   `<view>.parquet` Row Groups       │
+        │   (Low Latency P99 Point Retrieval) │                 │   (Analytical Historical Scans)     │
+        └──────────────────┬──────────────────┘                 └──────────────────┬──────────────────┘
+                           │                                                       │
+                           │              ┌─────────────────────────┐              │
+                           └─────────────►│ FeatureSyncCoordinator  │◄─────────────┘
+                                          │ (Materialize & Backfill)│
+                                          └────────────┬────────────┘
+                                                       │
+                                                       ▼
+                                          ┌─────────────────────────┐
+                                          │   Statistical Drift     │
+                                          │   Detector (Z-Score)    │
+                                          └─────────────────────────┘
+```
+
+---
+
 ## 📊 Feature Matrix
 
 | Feature | FlashStore Support | Details |
@@ -336,6 +400,12 @@ FlashStore features an autonomous multi-agent orchestration layer directly on to
 | **MCP Multi-Transport** | ✅ | High-throughput line-delimited `stdio` and in-memory channel transports |
 | **MCP Notifications** | ✅ | Pub/sub broadcasting for syslog levels (`debug` to `emergency`) and resource changes |
 | **Dedicated MCP Binary** | ✅ | Standalone `flash-mcp` daemon executable ready for Claude Desktop / Cursor |
+| **Online Feature Serving** | ✅ | Sub-millisecond p99, LSM-backed, TTL expiration, column projections |
+| **Offline Columnar Parquet Store** | ✅ | Parquet format (`PAR1`), row groups, chunk statistics, predicate pushdown |
+| **Point-in-Time Historical Queries** | ✅ | Temporal as-of joins and interval filtering preventing future-data leakage |
+| **Streaming Window Aggregations** | ✅ | Tumbling, sliding, and session windows with single-pass Welford variance/mean |
+| **Bidirectional Sync Coordinator** | ✅ | Online-to-offline materialization, offline-to-online backfill, parity repair |
+| **Statistical Drift Detection** | ✅ | Baseline distributions, two-sample $z$-score hypothesis testing alerts |
 
 ---
 
@@ -719,6 +789,56 @@ fn mcp_server_example(db: Arc<FlashStore>) -> Result<()> {
 }
 ```
 
+### Real-Time & Columnar Feature Store API
+
+FlashStore provides `FeatureStoreEngine`, `FeatureViewDefinition`, `FeatureSchema`, `FeatureBatch`, `OnlineFeatureRequest`, `HistoricalFeatureRequest`, `StreamingPipeline`, and `DriftDetector` for enterprise-grade ML feature engineering:
+
+```rust
+use flash_store::prelude::*;
+use tempfile::tempdir;
+
+fn feature_store_example() -> Result<()> {
+    let dir = tempdir().unwrap();
+    let engine = FeatureStoreEngine::open(dir.path())?;
+
+    // 1. Register a strongly typed feature view
+    let view = FeatureViewDefinition::builder("user_features", "user_id")
+        .description("Behavioral metrics for personalization")
+        .feature(FeatureSchema::builder("click_count", FeatureDataType::Int64).build())
+        .feature(FeatureSchema::builder("spend", FeatureDataType::Float64).build())
+        .build();
+    engine.register_view(view, None)?;
+
+    // 2. Dual-write ingestion into online LSM and offline Parquet
+    let mut batch = FeatureBatch::new(Some("user_features".into()));
+    batch.push(
+        FeatureRecord::new("user_features", "usr_101", 1_700_000_000_000)
+            .with_feature("click_count", 42i64)
+            .with_feature("spend", 129.99f64),
+    );
+    engine.ingest_batch(&batch)?;
+
+    // 3. Low-latency online point retrieval
+    let req = OnlineFeatureRequest::new("user_features", vec!["usr_101".into()]);
+    let resp = engine.get_online(&req)?;
+    println!("Online record: {:?}", resp.records.first());
+
+    // 4. Point-in-time historical analytical query
+    let hist_req = HistoricalFeatureRequest {
+        view_id: "user_features".into(),
+        entity_keys: vec!["usr_101".into()],
+        feature_names: vec![FeatureName::new("spend")],
+        start_time_millis: 1_699_000_000_000,
+        end_time_millis: 1_701_000_000_000,
+        as_of_timestamps: None,
+    };
+    let hist_resp = engine.query_historical(&hist_req)?;
+    println!("Historical rows returned: {}", hist_resp.total_rows);
+
+    Ok(())
+}
+```
+
 ---
 
 ## 💻 Command Line Interface (`flash-cli`)
@@ -744,6 +864,8 @@ Commands:
   repl     Start interactive REPL
   rag      RAG hybrid retrieval, cross-encoder reranking, and document ingestion
   agent    Autonomous multi-agent workflow orchestration, task execution, and tools
+  mcp      Model Context Protocol server inspection, tool execution, and prompt rendering
+  features Real-time and columnar feature store management, serving, sync, and drift
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1171,6 +1293,76 @@ flash-cli --path ./my_db mcp serve --name "flash-store-mcp"
 
 ---
 
+### Feature Store Commands (`flash-cli features`)
+
+The `flash-cli features` subcommands manage logical feature views, online serving, historical queries, bidirectional sync, streaming aggregation, and statistical drift detection:
+
+#### 1. Register Feature View (`register-view`)
+```bash
+flash-cli --path ./my_db features register-view \
+  --id user_features \
+  --entity-key user_id \
+  --ttl 86400 \
+  --desc "User engagement behavioral features" \
+  --features "clicks:int64:false:tier=p0" "spend:float64:false"
+```
+
+#### 2. List & Inspect Views (`views`)
+```bash
+# Display summary table of registered feature views
+flash-cli --path ./my_db features views --format table
+
+# Deep inspection of a single view schema
+flash-cli --path ./my_db features views --id user_features --format json
+```
+
+#### 3. Ingest Feature Records (`put`)
+```bash
+flash-cli --path ./my_db features put \
+  --view user_features \
+  --entity usr_1001 \
+  --features "clicks=42,spend=128.5"
+```
+
+#### 4. Low-Latency Online Retrieval (`get`)
+```bash
+# Query online features for multiple entities with column projection
+flash-cli --path ./my_db features get \
+  --view user_features \
+  --entities usr_1001,usr_1002 \
+  --features clicks,spend \
+  --format json
+```
+
+#### 5. Historical Analytical Query (`historical`)
+```bash
+# Query historical Parquet partition across time range
+flash-cli --path ./my_db features historical \
+  --view user_features \
+  --entities usr_1001 \
+  --start 1700000000000 \
+  --end 1700100000000 \
+  --format table
+```
+
+#### 6. Bidirectional Sync & Consistency Audit (`sync`)
+```bash
+# Check parity and synchronize missing entities between online and offline
+flash-cli --path ./my_db features sync --view user_features --repair
+```
+
+#### 7. Statistical Feature Drift Evaluation (`drift`)
+```bash
+flash-cli --path ./my_db features drift \
+  --feature spend \
+  --baseline-mean 45.0 \
+  --baseline-std 5.0 \
+  --samples "85.0,92.0,88.0,90.5" \
+  --threshold 2.5
+```
+
+---
+
 ### Dedicated MCP Server Binary (`flash-mcp`)
 
 FlashStore compiles a dedicated high-throughput standalone binary `flash-mcp` for running as an independent daemon communicating over `stdio`:
@@ -1296,6 +1488,14 @@ FlashStore implements a multi-tier compaction scheduler:
 - **Resource URI Schemes**: Exposes read-only telemetry and status snapshots over `flash://stats`, `flash://manifest`, `flash://rag/stats`, and `flash://agent/state`.
 - **Diagnostic & Synthesis Prompts**: Pre-engineered prompt templates (`flash_troubleshoot`, `flash_rag_synthesize`, `flash_agent_orchestrate`) inject expert system knowledge and citation constraints into host LLMs.
 - **Notification Broadcaster**: Observer pattern broadcasting log messages across 8 standard log levels (`debug` through `emergency`) and resource invalidations (`notifications/resources/updated`).
+
+### 11. Real-Time & Columnar Feature Store
+
+- **Dual-Tier Storage Architecture**: High-speed point serving mapped directly to FlashStore LSM-tree keys (`fs:on:<view>:<entity>`) alongside an analytical columnar layout using Parquet-compatible partition files (`<view>.parquet`).
+- **Columnar Layout & Metadata**: Files begin and end with magic bytes `PAR1`. Column chunks store typed data pages accompanied by min/max statistics, value counts, and null counts for predicate pushdown skipping.
+- **Real-Time Streaming Aggregations**: Supports tumbling, sliding, and session windows with watermark delay tracking. Uses Welford's single-pass algorithm for running counts, sums, arithmetic means, and sample variances without keeping raw historical arrays in memory.
+- **Bidirectional Sync Coordinator**: Synchronizes data between online LSM and offline Parquet partitions via materialization, backfilling, consistency verification, and parity repair.
+- **Statistical Distribution Drift Detection**: Calculates two-sample $z$-score hypothesis test statistics comparing streaming observation batches against baseline distributions (`BaselineFeatureDistribution`) to flag anomalous feature shifts.
 
 ---
 

@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod batch_parser;
+pub mod features;
 pub mod formatter;
 pub mod inspect;
 pub mod mcp;
@@ -7,6 +8,7 @@ pub mod rag;
 pub mod repl;
 
 pub use agent::{open_agent_pipeline, AgentCmd};
+pub use features::{open_feature_store, FeaturesCmd};
 pub use mcp::{open_mcp_subsystem, run_mcp_command, McpCmd};
 pub use rag::{open_rag_pipeline, RagCmd};
 
@@ -145,6 +147,11 @@ pub enum Cmd {
     Mcp {
         #[command(subcommand)]
         command: mcp::McpCmd,
+    },
+    /// Real-time streaming feature extraction and columnar feature store.
+    Features {
+        #[command(subcommand)]
+        command: features::FeaturesCmd,
     },
 }
 
@@ -326,6 +333,9 @@ pub fn run(cmd: Cmd, opts: &GlobalOpts) -> Result<()> {
         }
         Cmd::Mcp { command } => {
             mcp::run_mcp_command(command, opts)?;
+        }
+        Cmd::Features { command } => {
+            features::run_features_command(command, opts)?;
         }
     }
     Ok(())
