@@ -42,7 +42,7 @@ pub enum FeaturesCmd {
         #[arg(short, long, default_value = "entity_id")]
         entity_key: String,
 
-        /// Features formatted as 'name:type[:nullable]' (repeatable: -f clicks:int64 -f spend:float64)
+        /// Features formatted as `name:type[:nullable]` (repeatable: -f clicks:int64 -f spend:float64)
         #[arg(short, long = "feature")]
         features: Vec<String>,
 
@@ -188,7 +188,7 @@ pub enum FeaturesCmd {
         #[arg(short, long)]
         view: String,
 
-        /// Single event in format 'entity:feature_name:value[:timestamp]'
+        /// Single event in format `entity:feature_name:value[:timestamp]`
         #[arg(short, long)]
         event: Option<String>,
 

@@ -111,4 +111,8 @@ jobs:
       - name: Verify CLI and MCP binaries execution
         run: |
           cargo run --bin flash-cli -- --help
+          cargo run --bin flash-cli -- features --help
           cargo run --bin flash-mcp -- --help
+
+      - name: Run feature store example
+        run: cargo run --example feature_store
